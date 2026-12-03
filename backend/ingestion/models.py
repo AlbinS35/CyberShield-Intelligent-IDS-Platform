@@ -61,6 +61,15 @@ class NetworkEvent(models.Model):
     ml_classification = models.CharField(max_length=100, blank=True, help_text="ML model output: Normal/DoS/Probe/R2L/U2R")
     ml_confidence = models.FloatField(null=True, blank=True, help_text="Classification confidence 0-1")
     is_threat = models.BooleanField(null=True, blank=True)
+    features_incomplete = models.BooleanField(
+        default=False,
+        help_text="True if live telemetry lacked one or more expected ML model features",
+    )
+    missing_features = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="List of expected ML feature names missing from telemetry",
+    )
 
     # Timestamps
     event_timestamp = models.DateTimeField(default=timezone.now, db_index=True)

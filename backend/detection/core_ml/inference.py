@@ -39,15 +39,54 @@ NSL_FEATURE_COLUMNS = [
     "dst_host_rerror_rate", "dst_host_srv_rerror_rate",
 ]
 
-# ── CIC-IDS2017 common feature schema (shared flow features, ~20) ─────────────
-# These are the features available at inference time from live Suricata/Wazuh data
+# ── CIC-IDS2017 feature schema (20 features matching cic_features.json) ────────
+# Exact positional order expected by cic_rf_model.pkl and cic_scaler.pkl.
 CIC_FEATURE_COLUMNS = [
-    "duration", "src_bytes", "dst_bytes", "src_port", "dst_port",
-    "protocol", "fwd_packets", "bwd_packets", "fwd_pkt_len_mean",
-    "bwd_pkt_len_mean", "flow_iat_mean", "fwd_iat_mean", "bwd_iat_mean",
-    "fin_flag_count", "syn_flag_count", "rst_flag_count", "psh_flag_count",
-    "ack_flag_count", "urg_flag_count", "down_up_ratio",
+    "flow_duration",       # Flow Duration (microseconds)
+    "fwd_packets",         # Total Fwd Packets
+    "bwd_packets",         # Total Backward Packets
+    "src_bytes",           # Total Length of Fwd Packets
+    "dst_bytes",           # Total Length of Bwd Packets
+    "fwd_pkt_len_mean",    # Fwd Packet Length Mean
+    "bwd_pkt_len_mean",    # Bwd Packet Length Mean
+    "flow_bytes_s",        # Flow Bytes/s
+    "flow_packets_s",      # Flow Packets/s
+    "flow_iat_mean",       # Flow IAT Mean
+    "fwd_iat_mean",        # Fwd IAT Mean
+    "bwd_iat_mean",        # Bwd IAT Mean
+    "fwd_psh_flags",       # Fwd PSH Flags
+    "fin_flag_count",      # FIN Flag Count
+    "syn_flag_count",      # SYN Flag Count
+    "rst_flag_count",      # RST Flag Count
+    "psh_flag_count",      # PSH Flag Count
+    "ack_flag_count",      # ACK Flag Count
+    "urg_flag_count",      # URG Flag Count
+    "down_up_ratio",       # Down/Up Ratio
 ]
+
+# Map raw CIC-IDS2017 CSV headers (cic_features.json) to canonical keys
+CIC_RAW_HEADER_ALIASES = {
+    "Flow Duration": "flow_duration",
+    "Total Fwd Packets": "fwd_packets",
+    "Total Backward Packets": "bwd_packets",
+    "Total Length of Fwd Packets": "src_bytes",
+    "Total Length of Bwd Packets": "dst_bytes",
+    "Fwd Packet Length Mean": "fwd_pkt_len_mean",
+    "Bwd Packet Length Mean": "bwd_pkt_len_mean",
+    "Flow Bytes/s": "flow_bytes_s",
+    "Flow Packets/s": "flow_packets_s",
+    "Flow IAT Mean": "flow_iat_mean",
+    "Fwd IAT Mean": "fwd_iat_mean",
+    "Bwd IAT Mean": "bwd_iat_mean",
+    "Fwd PSH Flags": "fwd_psh_flags",
+    "FIN Flag Count": "fin_flag_count",
+    "SYN Flag Count": "syn_flag_count",
+    "RST Flag Count": "rst_flag_count",
+    "PSH Flag Count": "psh_flag_count",
+    "ACK Flag Count": "ack_flag_count",
+    "URG Flag Count": "urg_flag_count",
+    "Down/Up Ratio": "down_up_ratio",
+}
 
 # ── Attack class labels (shared across both models) ───────────────────────────
 ATTACK_CLASSES = {
@@ -133,6 +172,26 @@ class IntrusionClassifier:
     @property
     def dataset_source(self) -> str:
         return self._dataset_src
+
+    @property
+    def required_feature_columns(self) -> List[str]:
+        return list(self._feature_cols)
+
+    def _normalize_feature_keys(self, features: Dict[str, Any]) -> Dict[str, Any]:
+        """Accept both canonical snake_case keys and raw cic_features.json headers."""
+        normalized = dict(features)
+        for raw_name, canonical_name in CIC_RAW_HEADER_ALIASES.items():
+            if raw_name in normalized and canonical_name not in normalized:
+                normalized[canonical_name] = normalized[raw_name]
+        return normalized
+
+    def get_missing_features(self, features: Dict[str, Any]) -> List[str]:
+        """Return expected model feature names absent or None in ``features``."""
+        normalized = self._normalize_feature_keys(features)
+        return [
+            col for col in self._feature_cols
+            if col not in normalized or normalized[col] is None
+        ]
 
     # ── Inference ─────────────────────────────────────────────────────────────
 
@@ -235,8 +294,22 @@ class IntrusionClassifier:
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def _build_feature_vector(self, features: Dict[str, Any]) -> np.ndarray:
-        """Build a numpy feature vector from a dict, filling missing features with 0."""
-        row = [float(features.get(col, 0.0)) for col in self._feature_cols]
+        """Build a numpy feature vector in model column order, warning on missing features."""
+        normalized = self._normalize_feature_keys(features)
+        missing = [
+            col for col in self._feature_cols
+            if col not in normalized or normalized[col] is None
+        ]
+        if missing:
+            logger.warning(
+                f"[ML] {self._dataset_src} inference missing {len(missing)} feature(s) "
+                f"(substituting 0.0 for vector shape): {missing}"
+            )
+        row = [
+            0.0 if (col not in normalized or normalized[col] is None)
+            else float(normalized[col])
+            for col in self._feature_cols
+        ]
         return np.array([row])
 
     def get_model_info(self) -> Dict[str, Any]:

@@ -59,7 +59,16 @@ def classify_network_event(self, event_id: str):
         classifier.load()
 
     # ── Feature extraction ────────────────────────────────────────────────────
-    features = _extract_features(event.raw_data)
+    features, missing_features = extract_features_with_status(
+        event.raw_data,
+        expected_columns=classifier.required_feature_columns,
+    )
+    features_incomplete = bool(missing_features)
+    if features_incomplete:
+        logger.warning(
+            f"[ML] NetworkEvent {event_id} has incomplete telemetry "
+            f"({len(missing_features)} missing feature(s)): {missing_features}"
+        )
 
     import time
     start = time.perf_counter()
@@ -72,6 +81,8 @@ def classify_network_event(self, event_id: str):
         ml_classification=prediction,
         ml_confidence=confidence,
         is_threat=is_threat,
+        features_incomplete=features_incomplete,
+        missing_features=missing_features,
     )
 
     # ── Log inference ─────────────────────────────────────────────────────────
@@ -80,6 +91,7 @@ def classify_network_event(self, event_id: str):
         input_features=features,
         prediction=prediction,
         confidence=confidence,
+        model_version=getattr(classifier, "_model_version", "v1.0"),
         inference_time_ms=round(elapsed_ms, 2),
         dataset_source=classifier.dataset_source,
         # shap_explanation is populated asynchronously below
@@ -165,44 +177,184 @@ def generate_shap_explanation(self, log_entry_id: str, features: dict):
         logger.warning(f"SHAP explanation failed for log {log_entry_id}: {exc}")
 
 
+def _first_present(sources: list[dict], keys: tuple[str, ...]):
+    """Return the first non-None numeric value found across source dicts, or None."""
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        for key in keys:
+            if key in src and src[key] is not None:
+                val = src[key]
+                if isinstance(val, bool):
+                    return 1.0 if val else 0.0
+                try:
+                    return float(val)
+                except (TypeError, ValueError):
+                    continue
+    return None
+
+
+def _parse_flow_duration_us(flow: dict, sources: list[dict]) -> float | None:
+    """Extract flow duration in microseconds without guessing when absent."""
+    explicit = _first_present(sources, ("flow_duration", "Flow Duration"))
+    if explicit is not None:
+        return explicit
+
+    if isinstance(flow, dict):
+        if flow.get("duration") is not None:
+            try:
+                return float(flow["duration"]) * 1_000_000.0
+            except (TypeError, ValueError):
+                pass
+        start_str, end_str = flow.get("start"), flow.get("end")
+        if start_str and end_str:
+            try:
+                t_start = datetime.fromisoformat(str(start_str).replace("Z", "+00:00"))
+                t_end = datetime.fromisoformat(str(end_str).replace("Z", "+00:00"))
+                return max(0.0, (t_end - t_start).total_seconds() * 1_000_000.0)
+            except (TypeError, ValueError):
+                pass
+
+    # Fallback: legacy NSL-style duration (seconds) inside data/raw_data
+    sec_val = _first_present(sources, ("duration",))
+    if sec_val is not None:
+        return sec_val * 1_000_000.0
+    return None
+
+
+def extract_features_with_status(
+    raw_data: dict,
+    expected_columns: list[str] | None = None,
+) -> tuple[dict, list[str]]:
+    """
+    Extract ML features from Wazuh/Suricata/simulator raw_data without
+    silently defaulting missing features to zero.
+
+    Returns:
+        (extracted_features_dict, missing_feature_names)
+    """
+    from .core_ml.inference import (
+        CIC_FEATURE_COLUMNS,
+        CIC_RAW_HEADER_ALIASES,
+        NSL_FEATURE_COLUMNS,
+    )
+
+    if not isinstance(raw_data, dict):
+        raw_data = {}
+
+    data = raw_data.get("data") if isinstance(raw_data.get("data"), dict) else {}
+    suricata = raw_data.get("flow") if isinstance(raw_data.get("flow"), dict) else {}
+    tcp = raw_data.get("tcp") if isinstance(raw_data.get("tcp"), dict) else {}
+    ml_features = raw_data.get("ml_features") if isinstance(raw_data.get("ml_features"), dict) else {}
+    sources = [ml_features, data, suricata, raw_data]
+
+    features: dict[str, float] = {}
+
+    # 1. Direct/alias extraction for CIC-IDS2017 & NSL-KDD numeric fields
+    flow_duration = _parse_flow_duration_us(suricata, sources)
+    if flow_duration is not None:
+        features["flow_duration"] = flow_duration
+
+    alias_groups = {
+        "fwd_packets": ("fwd_packets", "Total Fwd Packets", "pkts_toserver"),
+        "bwd_packets": ("bwd_packets", "Total Backward Packets", "pkts_toclient"),
+        "src_bytes": ("src_bytes", "Total Length of Fwd Packets", "bytes_toserver"),
+        "dst_bytes": ("dst_bytes", "Total Length of Bwd Packets", "bytes_toclient"),
+        "fwd_pkt_len_mean": ("fwd_pkt_len_mean", "Fwd Packet Length Mean"),
+        "bwd_pkt_len_mean": ("bwd_pkt_len_mean", "Bwd Packet Length Mean"),
+        "flow_bytes_s": ("flow_bytes_s", "Flow Bytes/s"),
+        "flow_packets_s": ("flow_packets_s", "Flow Packets/s"),
+        "flow_iat_mean": ("flow_iat_mean", "Flow IAT Mean"),
+        "fwd_iat_mean": ("fwd_iat_mean", "Fwd IAT Mean"),
+        "bwd_iat_mean": ("bwd_iat_mean", "Bwd IAT Mean"),
+        "fwd_psh_flags": ("fwd_psh_flags", "Fwd PSH Flags"),
+        "down_up_ratio": ("down_up_ratio", "Down/Up Ratio"),
+    }
+    for canon, keys in alias_groups.items():
+        val = _first_present(sources, keys)
+        if val is not None:
+            features[canon] = val
+
+    # 2. Derivations from real telemetry when inputs are present
+    if "fwd_pkt_len_mean" not in features and "src_bytes" in features and "fwd_packets" in features:
+        features["fwd_pkt_len_mean"] = (
+            features["src_bytes"] / features["fwd_packets"] if features["fwd_packets"] > 0 else 0.0
+        )
+
+    if "bwd_pkt_len_mean" not in features and "dst_bytes" in features and "bwd_packets" in features:
+        features["bwd_pkt_len_mean"] = (
+            features["dst_bytes"] / features["bwd_packets"] if features["bwd_packets"] > 0 else 0.0
+        )
+
+    if (
+        "flow_bytes_s" not in features
+        and "src_bytes" in features
+        and "dst_bytes" in features
+        and "flow_duration" in features
+    ):
+        dur_s = features["flow_duration"] / 1_000_000.0
+        features["flow_bytes_s"] = (
+            (features["src_bytes"] + features["dst_bytes"]) / dur_s if dur_s > 0 else 0.0
+        )
+
+    if (
+        "flow_packets_s" not in features
+        and "fwd_packets" in features
+        and "bwd_packets" in features
+        and "flow_duration" in features
+    ):
+        dur_s = features["flow_duration"] / 1_000_000.0
+        features["flow_packets_s"] = (
+            (features["fwd_packets"] + features["bwd_packets"]) / dur_s if dur_s > 0 else 0.0
+        )
+
+    if "down_up_ratio" not in features and "fwd_packets" in features and "bwd_packets" in features:
+        features["down_up_ratio"] = (
+            features["bwd_packets"] / features["fwd_packets"] if features["fwd_packets"] > 0 else 0.0
+        )
+
+    # 3. TCP flag counts (explicit, or from raw_data.tcp, or 0 for non-TCP)
+    proto_raw = str(raw_data.get("proto", data.get("protocol_type", ""))).upper()
+    has_tcp_block = isinstance(raw_data.get("tcp"), dict)
+    tcp_flag_specs = {
+        "fin_flag_count": ("fin", ("fin_flag_count", "FIN Flag Count")),
+        "syn_flag_count": ("syn", ("syn_flag_count", "SYN Flag Count")),
+        "rst_flag_count": ("rst", ("rst_flag_count", "RST Flag Count")),
+        "psh_flag_count": ("psh", ("psh_flag_count", "PSH Flag Count")),
+        "ack_flag_count": ("ack", ("ack_flag_count", "ACK Flag Count")),
+        "urg_flag_count": ("urg", ("urg_flag_count", "URG Flag Count")),
+    }
+    for canon, (tcp_key, alias_keys) in tcp_flag_specs.items():
+        val = _first_present(sources, alias_keys)
+        if val is not None:
+            features[canon] = val
+        elif has_tcp_block:
+            raw_flag = tcp.get(tcp_key, 0)
+            features[canon] = (1.0 if raw_flag else 0.0) if isinstance(raw_flag, bool) else float(raw_flag or 0)
+        elif proto_raw in ("UDP", "ICMP"):
+            features[canon] = 0.0
+
+    # 4. Copy any NSL-KDD features actually present in telemetry (no silent zeros)
+    for col in NSL_FEATURE_COLUMNS:
+        if col not in features:
+            val = _first_present(sources, (col,))
+            if val is not None:
+                features[col] = val
+
+    # Also support raw CIC headers if expected_columns uses them
+    for raw_hdr, canon in CIC_RAW_HEADER_ALIASES.items():
+        if canon in features and raw_hdr not in features:
+            features[raw_hdr] = features[canon]
+
+    target_cols = list(expected_columns) if expected_columns is not None else list(CIC_FEATURE_COLUMNS)
+    missing = [col for col in target_cols if col not in features or features[col] is None]
+    return features, missing
+
+
 def _extract_features(raw_data: dict) -> dict:
     """Extract ML feature values from Wazuh/Suricata raw_data payload."""
-    data = raw_data.get("data", {})
-    # Suricata eve.json uses different key names — normalise both
-    suricata = raw_data.get("flow", {})
-
-    # CIC-IDS2017 protocol numeric encoding (IANA assigned protocol numbers)
-    _PROTO_MAP = {"TCP": 6.0, "UDP": 17.0, "ICMP": 1.0, "HOPOPT": 0.0}
-    proto_raw = str(raw_data.get("proto", data.get("protocol_type", ""))).upper()
-    proto_numeric = _PROTO_MAP.get(proto_raw, 0.0)
-
-    return {
-        "duration":             float(data.get("duration",             suricata.get("duration", 0))),
-        "src_bytes":            float(data.get("src_bytes",            raw_data.get("src_bytes", suricata.get("bytes_toserver", 0)))),
-        "dst_bytes":            float(data.get("dst_bytes",            raw_data.get("dst_bytes", suricata.get("bytes_toclient", 0)))),
-        "src_port":             float(raw_data.get("src_port",         raw_data.get("sport",     0))),
-        "dst_port":             float(raw_data.get("dest_port",        raw_data.get("dport",     0))),
-        "land":                 float(data.get("land",                 0)),
-        "wrong_fragment":       float(data.get("wrong_fragment",       0)),
-        "urgent":               float(data.get("urgent",               0)),
-        "hot":                  float(data.get("hot",                  0)),
-        "logged_in":            float(data.get("logged_in",            0)),
-        "count":                float(data.get("count",                0)),
-        "srv_count":            float(data.get("srv_count",            0)),
-        "serror_rate":          float(data.get("serror_rate",          0)),
-        "same_srv_rate":        float(data.get("same_srv_rate",        0)),
-        "diff_srv_rate":        float(data.get("diff_srv_rate",        0)),
-        "dst_host_count":       float(data.get("dst_host_count",       0)),
-        "dst_host_srv_count":   float(data.get("dst_host_srv_count",   0)),
-        # CIC-IDS2017 flow features (populated from Suricata)
-        "protocol":             proto_numeric,                         # IANA numeric: TCP=6, UDP=17, ICMP=1
-        "fwd_packets":          float(suricata.get("pkts_toserver",    0)),
-        "bwd_packets":          float(suricata.get("pkts_toclient",    0)),
-        "syn_flag_count":       float(raw_data.get("tcp", {}).get("syn", 0)),
-        "fin_flag_count":       float(raw_data.get("tcp", {}).get("fin", 0)),
-        "rst_flag_count":       float(raw_data.get("tcp", {}).get("rst", 0)),
-        "ack_flag_count":       float(raw_data.get("tcp", {}).get("ack", 0)),
-    }
+    features, _ = extract_features_with_status(raw_data)
+    return features
 
 
 def _confidence_to_severity(attack_type: str, confidence: float) -> str:

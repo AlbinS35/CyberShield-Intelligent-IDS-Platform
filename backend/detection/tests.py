@@ -370,5 +370,112 @@ class AlertAPITest(TestCase):
         response = self.client.get("/api/detection/alerts/?severity=HIGH")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         results = response.data.get("results", response.data)
+        self.assertGreaterEqual(len(results), 1)
         for item in results:
             self.assertEqual(item["severity"], "HIGH")
+
+
+class FeatureAlignmentTest(TestCase):
+    """Task 1: Verify CIC-IDS2017 feature alignment and incomplete telemetry flagging."""
+
+    def setUp(self):
+        self.tenant = make_tenant()
+
+    def test_cic_feature_columns_match_cic_features_json(self):
+        """CIC_FEATURE_COLUMNS must match cic_features.json length and order."""
+        import json
+        from pathlib import Path
+        from detection.core_ml.inference import CIC_FEATURE_COLUMNS, CIC_RAW_HEADER_ALIASES
+
+        meta_path = Path(__file__).resolve().parent / "core_ml" / "model_bin" / "cic_features.json"
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        expected_canonical = [CIC_RAW_HEADER_ALIASES[h] for h in meta["features"]]
+        self.assertEqual(CIC_FEATURE_COLUMNS, expected_canonical)
+
+    def test_complete_cic_feature_dict_produces_valid_prediction(self):
+        """Complete 20-feature telemetry should predict cleanly with features_incomplete=False."""
+        from detection.core_ml.inference import CIC_FEATURE_COLUMNS, classifier
+        from detection.tasks import classify_network_event, extract_features_with_status
+
+        if not classifier.is_loaded:
+            classifier.load()
+
+        complete_payload = {
+            "ml_features": {
+                "flow_duration": 120000.0,
+                "fwd_packets": 10.0,
+                "bwd_packets": 8.0,
+                "src_bytes": 1200.0,
+                "dst_bytes": 4800.0,
+                "fwd_pkt_len_mean": 120.0,
+                "bwd_pkt_len_mean": 600.0,
+                "flow_bytes_s": 50000.0,
+                "flow_packets_s": 150.0,
+                "flow_iat_mean": 7000.0,
+                "fwd_iat_mean": 13000.0,
+                "bwd_iat_mean": 17000.0,
+                "fwd_psh_flags": 1.0,
+                "fin_flag_count": 1.0,
+                "syn_flag_count": 1.0,
+                "rst_flag_count": 0.0,
+                "psh_flag_count": 2.0,
+                "ack_flag_count": 16.0,
+                "urg_flag_count": 0.0,
+                "down_up_ratio": 0.8,
+            }
+        }
+        feats, missing = extract_features_with_status(complete_payload, CIC_FEATURE_COLUMNS)
+        self.assertEqual(missing, [])
+
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="192.168.1.50",
+            destination_ip="10.0.0.1",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=complete_payload,
+            log_hash="",
+            event_source=NetworkEvent.Source.MANUAL,
+        )
+        result = classify_network_event(str(event.id))
+        event.refresh_from_db()
+
+        self.assertIn(result["prediction"], {"NORMAL", "DOS", "PROBE", "R2L", "U2R"})
+        self.assertGreaterEqual(result["confidence"], 0.0)
+        self.assertLessEqual(result["confidence"], 1.0)
+        self.assertFalse(event.features_incomplete)
+        self.assertEqual(event.missing_features, [])
+
+    def test_incomplete_feature_dict_is_flagged_and_logged(self):
+        """Missing telemetry features must log a warning and set features_incomplete=True."""
+        from detection.tasks import classify_network_event
+
+        partial_payload = {
+            "proto": "TCP",
+            "flow": {
+                "duration": 2.0,
+                "bytes_toserver": 500,
+                "bytes_toclient": 1000,
+                "pkts_toserver": 5,
+                "pkts_toclient": 4,
+            },
+            "tcp": {"syn": True, "ack": True},
+        }
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.10",
+            destination_ip="10.0.0.5",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=partial_payload,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+
+        with self.assertLogs("cybershield.detection.tasks", level="WARNING") as cm:
+            classify_network_event(str(event.id))
+
+        event.refresh_from_db()
+        self.assertTrue(event.features_incomplete)
+        self.assertIn("flow_iat_mean", event.missing_features)
+        self.assertIn("fwd_iat_mean", event.missing_features)
+        self.assertNotIn("fwd_pkt_len_mean", event.missing_features)  # derived from src_bytes / fwd_packets
+        self.assertTrue(any("flow_iat_mean" in msg for msg in cm.output))
