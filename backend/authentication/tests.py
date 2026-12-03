@@ -222,3 +222,80 @@ class RBACPermissionTest(TestCase):
         """No token = no access to any protected endpoint."""
         response = self.client.get("/api/auth/me/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class AdminClearanceRegistrationTest(TestCase):
+    """Task 4: Verify clearance code gating for SYS_ADMIN and ORG_MANAGER registration."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.tenant = make_tenant(name="Existing Org", slug="existing-org")
+        self.register_url = "/api/auth/register/"
+
+    def test_sys_admin_registration_rejected_without_clearance(self):
+        """SYS_ADMIN registration without valid clearance_code must fail with 400."""
+        response = self.client.post(
+            self.register_url,
+            {
+                "email": "badadmin@test.org",
+                "full_name": "Bad Admin",
+                "password": "StrongPassword123!",
+                "role": "SYS_ADMIN",
+                "org_id": str(self.tenant.id),
+                "clearance_code": "WRONG_CODE",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("clearance_code", response.data)
+
+    def test_sys_admin_registration_succeeds_with_valid_clearance(self):
+        """SYS_ADMIN registration with valid clearance_code succeeds with 201."""
+        from django.conf import settings as _unused  # noqa: F401
+        from decouple import config
+
+        expected_code = config("CYBERSHIELD_ADMIN_CLEARANCE", default="SECURE_CYBER_SHIELD_2026")
+        response = self.client.post(
+            self.register_url,
+            {
+                "email": "goodadmin@test.org",
+                "full_name": "Good Admin",
+                "password": "StrongPassword123!",
+                "role": "SYS_ADMIN",
+                "org_id": str(self.tenant.id),
+                "clearance_code": expected_code,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_org_manager_new_org_succeeds_without_clearance(self):
+        """ORG_MANAGER creating a new org via org_name does not need clearance_code."""
+        response = self.client.post(
+            self.register_url,
+            {
+                "email": "founder@neworg.org",
+                "full_name": "Org Founder",
+                "password": "StrongPassword123!",
+                "role": "ORG_MANAGER",
+                "org_name": "Brand New Security Org",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_org_manager_joining_existing_org_requires_clearance(self):
+        """ORG_MANAGER without org_name must supply a valid clearance_code."""
+        response = self.client.post(
+            self.register_url,
+            {
+                "email": "joinmanager@test.org",
+                "full_name": "Join Manager",
+                "password": "StrongPassword123!",
+                "role": "ORG_MANAGER",
+                "org_id": str(self.tenant.id),
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("clearance_code", response.data)

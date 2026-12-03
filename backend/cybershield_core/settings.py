@@ -11,12 +11,40 @@ from decouple import config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+import os as _os
+import sys as _sys
+
+def _parse_bool_env(value, default: bool = False) -> bool:
+    """Safely parse boolean env strings without crashing on non-standard OS values like DEBUG=release."""
+    if isinstance(value, bool):
+        return value
+    text = str(value if value is not None else "").strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", "release", "prod", "production"}:
+        return False
+    return default
+
+
 # ─── Security ────────────────────────────────────────────────────────────────
 SECRET_KEY = config("DJANGO_SECRET_KEY", default="CHANGE_ME_IN_PRODUCTION_USE_ENV_VAR")
-DEBUG = True
+_raw_debug = config("DJANGO_DEBUG", default=None)
+if _raw_debug is None:
+    _raw_debug = config("DEBUG", default="False")
+DEBUG = _parse_bool_env(_raw_debug, default=False)
 
 # Accept ALLOWED_HOSTS as either space-separated or comma-separated in .env
-ALLOWED_HOSTS = ["*"] # Or specify your .onrender.com domain
+_raw_allowed_hosts = config("ALLOWED_HOSTS", default="").strip()
+if _raw_allowed_hosts:
+    ALLOWED_HOSTS = [h.strip() for h in _raw_allowed_hosts.replace(",", " ").split() if h.strip()]
+else:
+    ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
+    _render_host = _os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+    if _render_host and _render_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_render_host)
+
+if "test" in _sys.argv and "testserver" not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append("testserver")
 
 
 # ─── Applications ─────────────────────────────────────────────────────────────
@@ -114,12 +142,26 @@ if _ssl_required:
 DATABASES = {"default": _db_config}
 
 # ─── Cache Backend ────────────────────────────────────────────────────────────
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "cybershield-cache",
+def _build_cache_config(redis_url: str, is_testing: bool = False) -> dict:
+    """Return RedisCache config when REDIS_URL is configured (outside tests), else LocMemCache."""
+    if redis_url and not is_testing:
+        cache_cfg = {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": redis_url,
+        }
+        if redis_url.startswith("rediss://"):
+            cache_cfg["OPTIONS"] = {"ssl_cert_reqs": None}
+        return {"default": cache_cfg}
+    return {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "LOCATION": "cybershield-cache",
+        }
     }
-}
+
+
+_raw_redis_url = config("REDIS_URL", default="").strip()
+CACHES = _build_cache_config(_raw_redis_url, is_testing=("test" in _sys.argv))
 
 # ─── Custom User Model ────────────────────────────────────────────────────────
 AUTH_USER_MODEL = "authentication.User"
@@ -177,8 +219,8 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.UserRateThrottle",
     ],
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "100/day",
-        "user": "100000/day",
+        "anon": config("DRF_ANON_THROTTLE_RATE", default="100/day"),
+        "user": config("DRF_USER_THROTTLE_RATE", default="10000/day"),
         "login_attempts": "5/minute",
         # Public registration rate-limit: prevents automated tenant flooding
         # and bulk account-generation attacks (10 registrations per IP per hour).
@@ -200,21 +242,42 @@ SIMPLE_JWT = {
 }
 
 # ─── CORS Configuration ───────────────────────────────────────────────────────
-# Allow all origins for Vercel deployment
-CORS_ALLOW_ALL_ORIGINS = True
+CORS_ALLOW_ALL_ORIGINS = False
 CORS_ALLOW_CREDENTIALS = True
 
-_frontend_url = config("FRONTEND_URL", default="")  # e.g. https://cybershield.vercel.app
+_frontend_url = config("FRONTEND_URL", default="").strip().rstrip("/")  # e.g. https://cybershield.vercel.app
+_raw_cors_origins = config("CORS_ALLOWED_ORIGINS", default="").strip()
+if _raw_cors_origins:
+    _cors_origins = [
+        o.strip().rstrip("/")
+        for o in _raw_cors_origins.replace(",", " ").split()
+        if o.strip()
+    ]
+else:
+    _cors_origins = [
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
+    ]
+
+if _frontend_url and _frontend_url not in _cors_origins:
+    _cors_origins.append(_frontend_url)
+
+CORS_ALLOWED_ORIGINS = _cors_origins
+
 _csrf_origins = [
     "http://localhost:5173",
     "http://localhost:5174",
     "http://127.0.0.1:5173",
     "http://127.0.0.1:5174",
 ]
-if _frontend_url:
+if _frontend_url and _frontend_url not in _csrf_origins:
     _csrf_origins.append(_frontend_url)
+for _origin in _cors_origins:
+    if _origin not in _csrf_origins:
+        _csrf_origins.append(_origin)
 CSRF_TRUSTED_ORIGINS = _csrf_origins
-CORS_ALLOW_CREDENTIALS = True
 CORS_ALLOW_HEADERS = [
     "accept",
     "accept-encoding",

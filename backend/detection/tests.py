@@ -479,3 +479,31 @@ class FeatureAlignmentTest(TestCase):
         self.assertIn("fwd_iat_mean", event.missing_features)
         self.assertNotIn("fwd_pkt_len_mean", event.missing_features)  # derived from src_bytes / fwd_packets
         self.assertTrue(any("flow_iat_mean" in msg for msg in cm.output))
+
+
+class SecurityConfigHardeningTest(TestCase):
+    """Task 4: Verify environment-driven settings, Redis cache selection, and throttle hardening."""
+
+    def test_cors_allow_all_origins_disabled_and_throttling_bounded(self):
+        from django.conf import settings
+
+        self.assertFalse(getattr(settings, "CORS_ALLOW_ALL_ORIGINS", True))
+        self.assertTrue(bool(settings.CORS_ALLOWED_ORIGINS))
+        user_rate = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]["user"]
+        self.assertNotEqual(user_rate, "100000/day")
+
+    def test_cache_config_switches_between_redis_and_locmem(self):
+        from cybershield_core.settings import _build_cache_config
+
+        redis_cfg = _build_cache_config("rediss://default:secret@example.upstash.io:6379", is_testing=False)
+        self.assertEqual(
+            redis_cfg["default"]["BACKEND"],
+            "django.core.cache.backends.redis.RedisCache",
+        )
+        self.assertEqual(redis_cfg["default"]["OPTIONS"], {"ssl_cert_reqs": None})
+
+        local_cfg = _build_cache_config("", is_testing=False)
+        self.assertEqual(
+            local_cfg["default"]["BACKEND"],
+            "django.core.cache.backends.locmem.LocMemCache",
+        )
