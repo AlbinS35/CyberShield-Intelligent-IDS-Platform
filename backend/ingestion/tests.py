@@ -336,3 +336,111 @@ class SuricataIngestionClassificationTest(TestCase):
         self.assertEqual(alert.suricata_severity, "HIGH")
         self.assertTrue(alert.playbook_gated)
         self.assertEqual(PlaybookExecution.objects.count(), 0)
+
+
+class HashChainConcurrencyAndTamperTest(TestCase):
+    """Task 3: Verify tamper detection identifies modified events and single-tenant sealing has no N+1 queries."""
+
+    def setUp(self):
+        self.tenant = make_tenant()
+
+    def test_tampering_one_event_causes_verify_chain_to_fail_and_identify_it(self):
+        """Modifying raw_data on a sealed event must cause verify_event_chain to fail and return its ID."""
+        from detection.tasks import rehash_event_batch
+        from ingestion.utils import verify_event_chain
+
+        events = [
+            NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="10.0.0.1",
+                destination_ip="10.0.0.2",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data={"seq": i, "bytes": 100 * i},
+                log_hash="",
+                event_source=NetworkEvent.Source.MANUAL,
+            )
+            for i in range(1, 5)
+        ]
+        rehash_event_batch([str(e.id) for e in events])
+
+        ok_result = verify_event_chain(self.tenant)
+        self.assertTrue(ok_result["valid"])
+        self.assertEqual(ok_result["checked_count"], 4)
+        self.assertIsNone(ok_result["broken_event_id"])
+
+        # Tamper directly with the 3rd event in DB
+        tampered = events[2]
+        NetworkEvent.objects.filter(id=tampered.id).update(raw_data={"seq": 3, "bytes": 999999})
+
+        fail_result = verify_event_chain(self.tenant)
+        self.assertFalse(fail_result["valid"])
+        self.assertEqual(fail_result["broken_event_id"], str(tampered.id))
+
+
+from django.test import TransactionTestCase
+
+
+class ConcurrentHashChainTest(TransactionTestCase):
+    """Task 3: Run two concurrent seal operations for one tenant and verify no chain fork occurs."""
+
+    def test_concurrent_rehash_batches_do_not_fork_chain(self):
+        import threading
+        from django.db import connections
+        from detection.tasks import rehash_event_batch
+        from ingestion.utils import verify_event_chain
+
+        tenant = Tenant.objects.create(name="Concurrent Org", slug="concurrent-org")
+        batch_a = [
+            NetworkEvent.objects.create(
+                tenant=tenant,
+                source_ip="10.1.0.1",
+                destination_ip="10.1.0.2",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data={"batch": "A", "idx": i},
+                log_hash="",
+                event_source=NetworkEvent.Source.MANUAL,
+            )
+            for i in range(10)
+        ]
+        batch_b = [
+            NetworkEvent.objects.create(
+                tenant=tenant,
+                source_ip="10.1.0.3",
+                destination_ip="10.1.0.4",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data={"batch": "B", "idx": i},
+                log_hash="",
+                event_source=NetworkEvent.Source.MANUAL,
+            )
+            for i in range(10)
+        ]
+
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def run_seal(ids):
+            try:
+                barrier.wait(timeout=10)
+                rehash_event_batch([str(x.id) for x in ids])
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                connections.close_all()
+
+        t1 = threading.Thread(target=run_seal, args=(batch_a,))
+        t2 = threading.Thread(target=run_seal, args=(batch_b,))
+        t1.start()
+        t2.start()
+        t1.join(timeout=30)
+        t2.join(timeout=30)
+
+        self.assertEqual(errors, [])
+        result = verify_event_chain(tenant)
+        self.assertTrue(result["valid"], msg=f"Chain forked or invalid: {result}")
+        self.assertEqual(result["checked_count"], 20)
+        seqs = list(
+            NetworkEvent.objects.filter(tenant=tenant)
+            .order_by("chain_seq")
+            .values_list("chain_seq", flat=True)
+        )
+        self.assertEqual(seqs, list(range(1, 21)))

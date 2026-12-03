@@ -40,7 +40,11 @@ class NetworkEventViewSet(viewsets.ReadOnlyModelViewSet):
         """GET /api/ingestion/network-events/{id}/verify-hash/ -> verify SHA-256 integrity."""
         from .utils import verify_log_hash
         event = self.get_object()
-        is_valid = verify_log_hash(event.raw_data, event.log_hash)
+        is_valid = verify_log_hash(
+            event.raw_data,
+            event.log_hash,
+            prev_hash=event.chain_prev_hash or None,
+        )
         return Response({
             "event_id": str(event.id),
             "stored_hash": event.log_hash,

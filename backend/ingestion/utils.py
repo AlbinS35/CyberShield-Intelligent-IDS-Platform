@@ -23,30 +23,84 @@ def generate_log_hash(data: dict) -> str:
     The raw_data dict is serialized to a canonical JSON string
     (sorted keys, no extra whitespace) before hashing to ensure
     deterministic hash output regardless of key ordering.
-
-    Args:
-        data: The log payload dictionary to hash.
-
-    Returns:
-        64-character lowercase hex string of the SHA-256 digest.
     """
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def verify_log_hash(data: dict, stored_hash: str) -> bool:
+def generate_chained_log_hash(prev_hash: str, data: dict) -> str:
+    """Generate a chained SHA-256 digest linking ``prev_hash`` to canonical JSON ``data``."""
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), default=str)
+    chained_payload = f"{prev_hash}||{canonical}"
+    return hashlib.sha256(chained_payload.encode("utf-8")).hexdigest()
+
+
+def verify_log_hash(data: dict, stored_hash: str, prev_hash: Optional[str] = None) -> bool:
     """
     Verify the integrity of a stored log by recomputing its hash.
 
-    Args:
-        data: The raw_data payload from the database.
-        stored_hash: The log_hash value stored at ingestion time.
-
-    Returns:
-        True if hash matches (data untampered), False otherwise.
+    Uses chained hashing when ``prev_hash`` is provided, otherwise standalone
+    payload hashing for legacy unchained records.
     """
-    computed = generate_log_hash(data)
-    return computed == stored_hash
+    if prev_hash:
+        return generate_chained_log_hash(prev_hash, data) == stored_hash
+    return generate_log_hash(data) == stored_hash
+
+
+def verify_event_chain(tenant) -> Dict[str, Any]:
+    """
+    Verify the entire sealed NetworkEvent hash chain for a tenant.
+
+    Walks events in monotonic ``chain_seq`` order and identifies the exact
+    broken event if any payload was tampered with or any chain link forked.
+    """
+    from ingestion.models import NetworkEvent
+
+    events = list(
+        NetworkEvent.objects.filter(tenant=tenant)
+        .exclude(log_hash="")
+        .order_by("chain_seq", "ingested_at", "id")
+    )
+
+    expected_prev = "GENESIS_BLOCK"
+    expected_seq = 1
+
+    for idx, event in enumerate(events, start=1):
+        if event.chain_seq is not None and event.chain_seq != expected_seq:
+            return {
+                "valid": False,
+                "checked_count": idx,
+                "broken_event_id": str(event.id),
+                "reason": f"Sequence mismatch/fork: expected seq {expected_seq}, found {event.chain_seq}",
+            }
+
+        if event.chain_prev_hash and event.chain_prev_hash != expected_prev:
+            return {
+                "valid": False,
+                "checked_count": idx,
+                "broken_event_id": str(event.id),
+                "reason": f"Chain link mismatch: expected prev_hash {expected_prev}, found {event.chain_prev_hash}",
+            }
+
+        effective_prev = event.chain_prev_hash or expected_prev
+        expected_hash = generate_chained_log_hash(effective_prev, event.raw_data)
+        if event.log_hash != expected_hash:
+            return {
+                "valid": False,
+                "checked_count": idx,
+                "broken_event_id": str(event.id),
+                "reason": "Hash mismatch: event raw_data or log_hash was modified",
+            }
+
+        expected_prev = event.log_hash
+        expected_seq += 1
+
+    return {
+        "valid": True,
+        "checked_count": len(events),
+        "broken_event_id": None,
+        "reason": None,
+    }
 
 
 def generate_file_hash(file_obj) -> str:

@@ -579,40 +579,85 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
 @shared_task(bind=True, max_retries=2, default_retry_delay=60)
 def rehash_event_batch(self, event_ids: list):
     """
-    Async SHA-256 batch hasher — overhead mitigation.
+    Async SHA-256 batch hasher with per-tenant row-level locking.
 
-    Called after bulk_create to compute log_hash values outside the hot
-    ingestion path. This prevents SHA-256 computation from blocking
-    high-throughput event ingestion.
-
-    Args:
-        event_ids: List of NetworkEvent UUID strings to hash.
+    Serializes sealing per tenant using TenantChainHead.objects.select_for_update()
+    inside transaction.atomic() so concurrent workers cannot fork a tenant's
+    cryptographic chain, and avoids N+1 per-event queries.
     """
-    import hashlib
-    import json
-    from ingestion.models import NetworkEvent
+    from django.db import IntegrityError, transaction
+    from ingestion.models import NetworkEvent, TenantChainHead
+    from ingestion.utils import generate_chained_log_hash
+
+    if not event_ids:
+        return 0
 
     try:
-        events = NetworkEvent.objects.filter(id__in=event_ids, log_hash="")
-        updates = []
-        for event in events:
-            # ── Cryptographic Hash Chaining ──
-            # Link to the previous event to form a Merkle-like chain for true tamper evidence.
-            previous_event = NetworkEvent.objects.filter(
-                tenant=event.tenant, 
-                ingested_at__lt=event.ingested_at
-            ).exclude(log_hash="").order_by("-ingested_at").first()
-            
-            prev_hash = previous_event.log_hash if previous_event else "GENESIS_BLOCK"
-            
-            raw = json.dumps(event.raw_data, sort_keys=True, separators=(",", ":"))
-            chained_payload = f"{prev_hash}||{raw}"
-            event.log_hash = hashlib.sha256(chained_payload.encode()).hexdigest()
-            updates.append(event)
+        tenant_ids = list(
+            NetworkEvent.objects.filter(id__in=event_ids, log_hash="")
+            .values_list("tenant_id", flat=True)
+            .distinct()
+        )
+        total_sealed = 0
 
-        if updates:
-            NetworkEvent.objects.bulk_update(updates, ["log_hash"], batch_size=100)
-            logger.info(f"[Hash] SHA-256 chain computed for {len(updates)} events.")
+        for tenant_id in tenant_ids:
+            try:
+                TenantChainHead.objects.get_or_create(tenant_id=tenant_id)
+            except IntegrityError:
+                pass  # Another worker concurrently created the chain head row
+
+            with transaction.atomic():
+                head = TenantChainHead.objects.select_for_update().get(tenant_id=tenant_id)
+
+                # Bridge pre-migration sealed rows if TenantChainHead was just initialized
+                if head.sequence == 0 and head.last_hash == "GENESIS_BLOCK":
+                    existing_last = (
+                        NetworkEvent.objects.filter(tenant_id=tenant_id)
+                        .exclude(log_hash="")
+                        .order_by("-chain_seq", "-ingested_at", "-id")
+                        .first()
+                    )
+                    if existing_last:
+                        head.last_hash = existing_last.log_hash
+                        head.sequence = existing_last.chain_seq or NetworkEvent.objects.filter(
+                            tenant_id=tenant_id
+                        ).exclude(log_hash="").count()
+
+                events = list(
+                    NetworkEvent.objects.filter(
+                        tenant_id=tenant_id,
+                        id__in=event_ids,
+                        log_hash="",
+                    ).order_by("ingested_at", "id")
+                )
+                if not events:
+                    continue
+
+                prev_hash = head.last_hash
+                seq = head.sequence
+                updates = []
+
+                for event in events:
+                    seq += 1
+                    event.chain_prev_hash = prev_hash
+                    event.chain_seq = seq
+                    event.log_hash = generate_chained_log_hash(prev_hash, event.raw_data)
+                    prev_hash = event.log_hash
+                    updates.append(event)
+
+                NetworkEvent.objects.bulk_update(
+                    updates, ["log_hash", "chain_prev_hash", "chain_seq"], batch_size=100
+                )
+                head.last_hash = prev_hash
+                head.sequence = seq
+                head.save(update_fields=["last_hash", "sequence", "updated_at"])
+                total_sealed += len(updates)
+                logger.info(
+                    f"[Hash] SHA-256 chain computed for {len(updates)} event(s) "
+                    f"on tenant {tenant_id} (head seq={seq})."
+                )
+
+        return total_sealed
 
     except Exception as exc:
         logger.error(f"[Hash] Batch rehash failed: {exc}")

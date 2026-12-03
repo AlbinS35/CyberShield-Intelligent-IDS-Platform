@@ -51,6 +51,19 @@ class NetworkEvent(models.Model):
     # Payload
     raw_data = models.JSONField(help_text="JSONB: full Wazuh/syslog alert payload")
     log_hash = models.CharField(max_length=64, editable=False, help_text="SHA-256 hash of raw_data for tamper detection")
+    chain_prev_hash = models.CharField(
+        max_length=64,
+        blank=True,
+        editable=False,
+        help_text="Previous event's log_hash (or GENESIS_BLOCK) used to seal this event",
+    )
+    chain_seq = models.BigIntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
+        editable=False,
+        help_text="Monotonic per-tenant sequence number in the tamper-evident hash chain",
+    )
 
     # Source tracking
     event_source = models.CharField(max_length=20, choices=Source.choices, default=Source.WAZUH)
@@ -111,3 +124,26 @@ class WazuhSyncLog(models.Model):
 
     def __str__(self):
         return f"[{self.tenant}] {self.status} — {self.alerts_ingested} ingested"
+
+
+class TenantChainHead(models.Model):
+    """
+    Per-tenant hash-chain head row locked via select_for_update() during event
+    sealing so concurrent workers cannot fork a tenant's SHA-256 chain.
+    """
+
+    tenant = models.OneToOneField(
+        Tenant,
+        on_delete=models.CASCADE,
+        primary_key=True,
+        related_name="chain_head",
+    )
+    last_hash = models.CharField(max_length=64, default="GENESIS_BLOCK")
+    sequence = models.BigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "cs_tenant_chain_heads"
+
+    def __str__(self):
+        return f"ChainHead({self.tenant_id}) seq={self.sequence}"
