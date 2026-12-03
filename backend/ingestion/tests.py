@@ -182,8 +182,10 @@ class NetworkEventAPITest(TestCase):
         )
         response = self.client.get("/api/ingestion/network-events/")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # Only events for our tenant should be returned
-        for item in response.data.get("results", response.data):
+        # Only events for our tenant should be returned (non-vacuous check)
+        items = response.data.get("results", response.data)
+        self.assertGreaterEqual(len(items), 1)
+        for item in items:
             self.assertNotEqual(item.get("source_ip"), "1.2.3.4")
 
     def test_hash_verification_endpoint_returns_valid(self):

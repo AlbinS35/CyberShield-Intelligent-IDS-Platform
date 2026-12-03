@@ -114,7 +114,6 @@ def test_forensic_timeline_page_accessible(driver):
     page_has_content = (
         element_exists(driver, By.CSS_SELECTOR, "h1, h2, [data-testid='timeline']", timeout=5)
         or element_exists(driver, By.CSS_SELECTOR, "[data-testid='empty-state'], .error-msg", timeout=3)
-        or "forensics" in driver.page_source.lower()
     )
     assert page_has_content, "Forensic timeline page rendered nothing."
     # Should NOT redirect to login (that would mean the route is blocked)

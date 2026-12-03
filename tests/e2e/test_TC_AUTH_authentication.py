@@ -75,7 +75,7 @@ class TestAnalystAuth:
     def test_valid_analyst_login(self):
         driver = self.driver
         wait = self.wait
-        driver.get("https://cyber-shield-frontend-app.vercel.app/login")
+        driver.get(f"{FRONTEND_URL}/login")
 
         analyst_tab = wait.until(EC.element_to_be_clickable(
             (By.XPATH, "//div[contains(text(), 'Security Analyst')]")))

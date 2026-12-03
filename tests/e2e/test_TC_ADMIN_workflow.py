@@ -86,9 +86,7 @@ def test_system_health_shows_indicators(driver):
         or any(kw in driver.page_source.lower() for kw in ["online", "offline", "healthy", "degraded", "suricata"])
     )
     # Informational — skip if health display not implemented yet
-    if not indicator_present:
-        pytest.skip("Health service indicators not yet visible in the UI.")
-    assert indicator_present
+    assert indicator_present, "Health service indicators not visible in the UI."
 
 
 # ─────────────────────────────────────────────────────────────
@@ -106,6 +104,4 @@ def test_playbook_create_button_present(driver):
         )
         or element_exists(driver, By.CSS_SELECTOR, "[data-testid='create-playbook-btn']", timeout=3)
     )
-    if not create_present:
-        pytest.skip("Playbook create button not found — verify UI implementation.")
     assert create_present, "No create/new playbook button found."

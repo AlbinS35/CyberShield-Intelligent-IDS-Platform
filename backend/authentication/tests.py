@@ -223,6 +223,46 @@ class RBACPermissionTest(TestCase):
         response = self.client.get("/api/auth/me/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
+    def test_playbook_creation_requires_auth_and_sys_admin_role(self):
+        """Unauthenticated gets 401, Analyst gets 403, SysAdmin succeeds on POST /api/detection/playbooks/."""
+        payload = {
+            "name": "Block Malicious IP",
+            "trigger_mode": "MANUAL",
+            "commands": ["echo blocking {ip}"],
+        }
+        unauth_resp = self.client.post("/api/detection/playbooks/", payload, format="json")
+        self.assertEqual(unauth_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(user=self.analyst)
+        analyst_resp = self.client.post("/api/detection/playbooks/", payload, format="json")
+        self.assertEqual(analyst_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.sys_admin)
+        admin_resp = self.client.post("/api/detection/playbooks/", payload, format="json")
+        self.assertEqual(admin_resp.status_code, status.HTTP_201_CREATED)
+
+    def test_wazuh_sync_logs_require_auth_and_sys_admin_role(self):
+        """Unauthenticated gets 401, Analyst gets 403, SysAdmin gets 200 on /api/ingestion/sync-logs/."""
+        unauth_resp = self.client.get("/api/ingestion/sync-logs/")
+        self.assertEqual(unauth_resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        self.client.force_authenticate(user=self.analyst)
+        analyst_resp = self.client.get("/api/ingestion/sync-logs/")
+        self.assertEqual(analyst_resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        self.client.force_authenticate(user=self.sys_admin)
+        admin_resp = self.client.get("/api/ingestion/sync-logs/")
+        self.assertEqual(admin_resp.status_code, status.HTTP_200_OK)
+
+    def test_unauthenticated_cannot_ingest_suricata_event(self):
+        """POST /api/ingestion/suricata/ without credentials must be rejected with 401."""
+        response = self.client.post(
+            "/api/ingestion/suricata/",
+            {"src_ip": "1.2.3.4", "dest_ip": "5.6.7.8"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
 
 class AdminClearanceRegistrationTest(TestCase):
     """Task 4: Verify clearance code gating for SYS_ADMIN and ORG_MANAGER registration."""

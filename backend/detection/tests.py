@@ -253,12 +253,14 @@ class MLFeatureValidatorTest(TestCase):
         result = validate_feature_vector(vec)
         self.assertEqual(len(result), 41)
 
-    def test_missing_feature_defaults_to_zero(self):
-        """A feature that is absent should be filled with 0, not raise an error."""
+    def test_missing_feature_defaults_to_zero_with_warning(self):
+        """Legacy NSL-KDD validator defaults missing feature to 0.0 and logs a warning."""
         from ingestion.constants import NSL_KDD_FEATURES
         vec = {f: 1.0 for f in NSL_KDD_FEATURES[:-1]}  # missing last feature
-        result = validate_feature_vector(vec)
+        with self.assertLogs("cybershield.detection.ml_validators", level="WARNING") as cm:
+            result = validate_feature_vector(vec)
         self.assertEqual(result[NSL_KDD_FEATURES[-1]], 0.0)
+        self.assertTrue(any(NSL_KDD_FEATURES[-1] in msg for msg in cm.output))
 
     def test_rate_feature_clamped_to_one(self):
         """Rate features exceeding 1.0 must be clamped down to 1.0."""
