@@ -25,6 +25,11 @@ class AuditLogMiddleware(MiddlewareMixin):
     - Timestamp (UTC)
     """
 
+    def process_request(self, request):
+        """Capture login target hints (email / tenant_id) before DRF consumes the body."""
+        if request.method == "POST" and request.path.rstrip("/") == "/api/auth/login":
+            request._login_target = self._extract_login_target(request)
+
     def process_response(self, request, response):
         if request.method not in AUDIT_METHODS:
             return response
@@ -46,40 +51,107 @@ class AuditLogMiddleware(MiddlewareMixin):
         )
 
         # Track failed logins per client IP using Django cache backend
-        if request.path == "/api/auth/login/" and request.method == "POST":
+        if request.path.rstrip("/") == "/api/auth/login" and request.method == "POST":
             from django.core.cache import cache
             ip = self._get_client_ip(request)
             cache_key = f"failed_login_attempts_{ip}"
-            
+
             if response.status_code == 401:
                 attempts = cache.get(cache_key, 0) + 1
-                cache.set(cache_key, attempts, timeout=300) # 5-minute sliding window
-                
+                cache.set(cache_key, attempts, timeout=300)  # 5-minute sliding window
+
                 if attempts >= 5:
+                    target_tenant = self._resolve_login_tenant(request)
                     logger.critical(
                         json.dumps({
                             "event": "BRUTE_FORCE_DETECTED",
                             "timestamp": timezone.now().isoformat(),
                             "ip": ip,
                             "attempts": attempts,
+                            "tenant_id": str(target_tenant.id) if target_tenant else None,
+                            "is_global": target_tenant is None,
                             "action": "IP_BLOCKED_AUTO",
                         })
                     )
-                    from detection.models import IPBlocklist, Tenant
-                    tenant = Tenant.objects.first()
-                    if tenant:
+                    from detection.models import IPBlocklist
+                    if target_tenant is not None:
                         IPBlocklist.objects.get_or_create(
                             ip_address=ip,
-                            tenant=tenant,
+                            tenant=target_tenant,
                             defaults={
-                                "reason": f"Auto-contained: 5 failed login attempts in 5 minutes.",
+                                "is_global": False,
+                                "reason": "Auto-contained: 5 failed login attempts in 5 minutes.",
                                 "is_active": True,
-                            }
+                            },
+                        )
+                    else:
+                        IPBlocklist.objects.get_or_create(
+                            ip_address=ip,
+                            tenant=None,
+                            defaults={
+                                "is_global": True,
+                                "reason": "Auto-contained: 5 failed login attempts in 5 minutes (unresolved tenant).",
+                                "is_active": True,
+                            },
                         )
             elif response.status_code == 200:
                 cache.delete(cache_key)
 
         return response
+
+    @staticmethod
+    def _extract_login_target(request) -> dict:
+        """Safely extract non-secret tenant routing hints (email, tenant_id) from login payload."""
+        email = ""
+        tenant_hint = request.META.get("HTTP_X_TENANT_ID", "") or ""
+        try:
+            content_type = request.META.get("CONTENT_TYPE", "")
+            if "application/json" in content_type and request.body:
+                payload = json.loads(request.body.decode("utf-8"))
+                if isinstance(payload, dict):
+                    email = str(payload.get("email") or "").strip()
+                    if not tenant_hint:
+                        tenant_hint = str(
+                            payload.get("tenant_id") or payload.get("tenant") or ""
+                        ).strip()
+            elif request.POST:
+                email = str(request.POST.get("email") or "").strip()
+                if not tenant_hint:
+                    tenant_hint = str(
+                        request.POST.get("tenant_id") or request.POST.get("tenant") or ""
+                    ).strip()
+        except Exception:
+            pass
+        return {"email": email, "tenant_id": tenant_hint}
+
+    @classmethod
+    def _resolve_login_tenant(cls, request):
+        """Resolve the Tenant targeted by a failed login; never fall back to Tenant.objects.first()."""
+        import uuid as _uuid
+        from authentication.models import Tenant, User
+
+        target = getattr(request, "_login_target", None) or cls._extract_login_target(request)
+        tenant_hint = str(target.get("tenant_id") or "").strip()
+        if tenant_hint:
+            try:
+                tenant_uuid = _uuid.UUID(tenant_hint)
+                tenant = Tenant.objects.filter(id=tenant_uuid, is_active=True).first()
+                if tenant is not None:
+                    return tenant
+            except ValueError:
+                pass
+
+        email = str(target.get("email") or "").strip()
+        if email:
+            targeted_user = (
+                User.objects.filter(email__iexact=email)
+                .select_related("tenant")
+                .first()
+            )
+            if targeted_user and targeted_user.tenant_id:
+                return targeted_user.tenant
+
+        return None
 
     @staticmethod
     def _get_client_ip(request):

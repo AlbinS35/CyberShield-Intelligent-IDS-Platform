@@ -509,3 +509,53 @@ class SecurityConfigHardeningTest(TestCase):
             local_cfg["default"]["BACKEND"],
             "django.core.cache.backends.locmem.LocMemCache",
         )
+
+
+class BruteForceTenantAttributionTest(TestCase):
+    """Task 11: Verify AuditLogMiddleware resolves targeted tenant instead of Tenant.objects.first()."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="First Org", slug="first-org")
+        self.tenant_b = Tenant.objects.create(name="Second Org", slug="second-org")
+        self.target_user = User.objects.create_user(
+            email="victim@second.org",
+            password="CorrectPassword123!",
+            first_name="Target",
+            last_name="Victim",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_b,
+        )
+
+    def test_brute_force_block_attaches_to_targeted_login_tenant(self):
+        """5 failed logins for tenant_b user must attach block to tenant_b, not tenant_a."""
+        for _ in range(5):
+            resp = self.client.post(
+                "/api/auth/login/",
+                {"email": "victim@second.org", "password": "WrongPassword!"},
+                format="json",
+                REMOTE_ADDR="198.51.100.77",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        block = IPBlocklist.objects.get(ip_address="198.51.100.77")
+        self.assertEqual(block.tenant_id, self.tenant_b.id)
+        self.assertFalse(block.is_global)
+
+    def test_brute_force_unknown_email_creates_global_null_tenant_block(self):
+        """5 failed logins for unresolvable email must use tenant=None, is_global=True."""
+        for _ in range(5):
+            resp = self.client.post(
+                "/api/auth/login/",
+                {"email": "nobody@nonexistent.example", "password": "WrongPassword!"},
+                format="json",
+                REMOTE_ADDR="198.51.100.88",
+            )
+            self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        block = IPBlocklist.objects.get(ip_address="198.51.100.88")
+        self.assertIsNone(block.tenant)
+        self.assertTrue(block.is_global)

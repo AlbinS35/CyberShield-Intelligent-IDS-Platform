@@ -202,10 +202,16 @@ class PlaybookExecution(models.Model):
 
 
 class IPBlocklist(models.Model):
-    """Tracks IPs blocked via automated playbook or manual analyst action."""
+    """Tracks IPs blocked via automated playbook, brute-force detection, or manual analyst action."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="ip_blocklist")
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="ip_blocklist", null=True, blank=True
+    )
+    is_global = models.BooleanField(
+        default=False,
+        help_text="True when a block could not be scoped to a single tenant (e.g. unknown-email brute force)",
+    )
     ip_address = models.GenericIPAddressField(db_index=True)
     reason = models.CharField(max_length=500, blank=True)
     blocked_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
@@ -217,6 +223,13 @@ class IPBlocklist(models.Model):
     class Meta:
         db_table = "cs_ip_blocklist"
         unique_together = [["tenant", "ip_address"]]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["ip_address"],
+                condition=models.Q(tenant__isnull=True),
+                name="uniq_global_ip_blocklist_ip",
+            )
+        ]
 
     def __str__(self):
         return f"{self.ip_address} ({'ACTIVE' if self.is_active else 'UNBLOCKED'})"
