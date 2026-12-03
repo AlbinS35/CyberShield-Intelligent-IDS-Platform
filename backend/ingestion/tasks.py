@@ -216,16 +216,36 @@ def sync_wazuh_alerts(self, tenant_id: str):
             raise self.retry(exc=exc)
 
 
+def _has_usable_flow_features(eve: dict) -> bool:
+    """Return True if a Suricata EVE JSON payload carries usable flow/telemetry metrics."""
+    if not isinstance(eve, dict):
+        return False
+    flow = eve.get("flow")
+    if isinstance(flow, dict) and any(
+        flow.get(k) is not None
+        for k in ("bytes_toserver", "bytes_toclient", "pkts_toserver", "pkts_toclient", "duration")
+    ):
+        return True
+    for container_key in ("ml_features", "data"):
+        container = eve.get(container_key)
+        if isinstance(container, dict) and any(
+            container.get(k) is not None
+            for k in ("flow_duration", "Flow Duration", "fwd_packets", "Total Fwd Packets", "src_bytes", "duration")
+        ):
+            return True
+    return False
+
+
 @shared_task(bind=True, max_retries=2, default_retry_delay=15)
 def ingest_suricata_event(self, tenant_id: str, suricata_event: dict):
     """
     Celery task: Ingest a single Suricata EVE JSON event into CyberShield.
 
-    Called by the suricata/watcher.py tail-and-forward process whenever
-    Suricata writes a new alert to eve.json.
-
-    The watcher POSTs eve.json lines as JSON to this task via the
-    ingestion API endpoint, which queues it here for async processing.
+    - Preserves Suricata rule signature and severity in separate Alert fields.
+    - Routes events with usable flow telemetry through the ML classification
+      pipeline (never hardcoding labels or confidences).
+    - Marks events lacking usable flow features as UNSCORED with null confidence
+      and playbook_gated=True so automatic containment never fires.
     """
     from authentication.models import Tenant
     from .models import NetworkEvent
@@ -233,32 +253,60 @@ def ingest_suricata_event(self, tenant_id: str, suricata_event: dict):
     try:
         tenant = Tenant.objects.get(id=tenant_id, is_active=True)
 
-        # Normalise Suricata eve.json → NetworkEvent fields
+        # Normalise Suricata eve.json -> NetworkEvent fields
         normalized = _normalize_suricata_event(suricata_event)
+
+        suricata_alert = (
+            suricata_event.get("alert", {})
+            if isinstance(suricata_event, dict) and isinstance(suricata_event.get("alert"), dict)
+            else {}
+        )
+        signature = str(suricata_alert.get("signature", "Suricata IDS Alert"))[:255]
+        severity_num = suricata_alert.get("severity", 2)  # 1=critical, 2=high, 3=medium, 4=low
+        severity_map = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW"}
+        suricata_sev = severity_map.get(severity_num, "MEDIUM")
+
+        has_flow = _has_usable_flow_features(suricata_event)
+
+        if has_flow:
+            event = NetworkEvent.objects.create(
+                tenant=tenant,
+                raw_data=suricata_event,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+                **normalized,
+            )
+
+            from detection.tasks import rehash_event_batch, classify_network_event
+            rehash_event_batch.delay([str(event.id)])
+            classify_network_event.delay(str(event.id))
+
+            logger.info(
+                f"[Suricata] Event {event.id} queued for ML scoring "
+                f"(signature='{signature}', suricata_severity={suricata_sev})"
+            )
+            return str(event.id)
+
+        # No usable flow features — mark UNSCORED with null confidence; never auto-contain
+        from detection.core_ml.inference import classifier
+        if not classifier.is_loaded:
+            classifier.load()
 
         event = NetworkEvent.objects.create(
             tenant=tenant,
             raw_data=suricata_event,
-            log_hash="",    # hashed async below
+            log_hash="",
             event_source=NetworkEvent.Source.SURICATA,
-            is_threat=True,  # Suricata only logs alerts — always a threat
-            ml_classification="PROBE",
-            ml_confidence=0.92,
+            is_threat=True,
+            ml_classification="UNSCORED",
+            ml_confidence=None,
+            features_incomplete=True,
+            missing_features=classifier.required_feature_columns,
             **normalized,
         )
 
-        # Async SHA-256 hash (overhead mitigation)
-        from detection.tasks import rehash_event_batch
+        from detection.tasks import rehash_event_batch, _broadcast_alert
         rehash_event_batch.delay([str(event.id)])
-
-        # ── Create Alert directly from Suricata signature ─────────────────────
-        # Suricata has already done IDS classification — skip ML for alerts.
-        # The `alert` field in eve.json contains the rule signature and severity.
-        suricata_alert = suricata_event.get("alert", {})
-        signature = suricata_alert.get("signature", "Suricata IDS Alert")
-        severity_num = suricata_alert.get("severity", 2)  # 1=critical, 2=high, 3=medium
-        severity_map = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW"}
-        severity = severity_map.get(severity_num, "MEDIUM")
 
         from detection.models import Alert
         alert = Alert.objects.create(
@@ -266,26 +314,27 @@ def ingest_suricata_event(self, tenant_id: str, suricata_event: dict):
             network_event=event,
             title=f"[Suricata] {signature}",
             description=(
-                f"Suricata IDS rule triggered: '{signature}'. "
+                f"Suricata IDS rule triggered: '{signature}' (severity={suricata_sev}). "
                 f"Traffic from {normalized.get('source_ip', 'Unknown')} "
                 f"to {normalized.get('destination_ip', 'Unknown')} "
-                f"on port {normalized.get('destination_port', '?')}."
+                f"on port {normalized.get('destination_port', '?')}. "
+                "Event marked UNSCORED (no usable flow features); auto-containment disabled."
             ),
-            severity=severity,
-            attack_type="PROBE",
+            severity=suricata_sev,
+            attack_type=Alert.AttackType.UNSCORED,
             source_ip=normalized.get("source_ip"),
             destination_ip=normalized.get("destination_ip"),
-            ml_confidence=0.92,
+            ml_confidence=None,
+            suricata_signature=signature,
+            suricata_severity=suricata_sev,
             playbook_gated=True,
         )
 
-        # Broadcast live alert via WebSocket
-        from detection.tasks import _broadcast_alert
         _broadcast_alert(alert)
 
         logger.info(
-            f"[Suricata] Alert created: [{severity}] {signature} "
-            f"from {normalized.get('source_ip', '?')}"
+            f"[Suricata] Unscored alert created: [{suricata_sev}] {signature} "
+            f"from {normalized.get('source_ip', '?')} (playbook_gated=True)"
         )
         return str(event.id)
 

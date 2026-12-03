@@ -100,35 +100,57 @@ def classify_network_event(self, event_id: str):
     # ── Dispatch async SHAP explanation (non-blocking) ────────────────────────
     generate_shap_explanation.delay(str(log_entry.id), features)
 
-    # ── Create Alert if threat detected ──────────────────────────────────────
-    if is_threat:
-        severity = _confidence_to_severity(prediction, confidence)
-        gated = _should_gate_playbook(severity, confidence)
+    # ── Preserve any Suricata signature metadata separately from ML output ────
+    suricata_alert = (
+        event.raw_data.get("alert", {})
+        if isinstance(event.raw_data, dict) and isinstance(event.raw_data.get("alert"), dict)
+        else {}
+    )
+    suricata_sig = str(suricata_alert.get("signature", ""))[:255]
+    suricata_sev_map = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW"}
+    suricata_sev = (
+        suricata_sev_map.get(suricata_alert.get("severity"), "MEDIUM")
+        if suricata_alert
+        else ""
+    )
+
+    # ── Create Alert if ML detected threat OR Suricata rule fired ─────────────
+    if is_threat or suricata_sig:
+        severity = _confidence_to_severity(prediction, confidence) if is_threat else (suricata_sev or "LOW")
+        gated = _should_gate_playbook(severity, confidence, attack_type=prediction)
+        title = (
+            f"[Suricata] {suricata_sig}"
+            if suricata_sig
+            else f"{prediction} Attack Detected from {event.source_ip or 'Unknown'}"
+        )
 
         alert = Alert.objects.create(
             tenant=event.tenant,
             network_event=event,
-            title=f"{prediction} Attack Detected from {event.source_ip or 'Unknown'}",
+            title=title[:255],
             description=(
-                f"ML classifier identified {prediction} attack pattern "
+                f"ML classifier identified {prediction} pattern "
                 f"with {confidence:.1%} confidence "
                 f"[{classifier.dataset_source} model]."
+                + (f" Suricata signature: '{suricata_sig}' ({suricata_sev})." if suricata_sig else "")
                 + (
-                    f" ⚠️ Auto-response held: confidence {confidence:.1%} below "
-                    f"{AUTO_PLAYBOOK_MIN_CONFIDENCE:.0%} threshold — analyst review required."
+                    f" Auto-response held: confidence {confidence:.1%} below "
+                    f"{AUTO_PLAYBOOK_MIN_CONFIDENCE:.0%} threshold or non-eligible class — analyst review required."
                     if gated else ""
                 )
             ),
             severity=severity,
-            attack_type=prediction,
+            attack_type=prediction if prediction in dict(Alert.AttackType.choices) else Alert.AttackType.UNKNOWN,
             source_ip=event.source_ip,
             destination_ip=event.destination_ip,
             ml_confidence=confidence,
+            suricata_signature=suricata_sig,
+            suricata_severity=suricata_sev,
             playbook_gated=gated,
         )
         logger.info(
             f"Alert created: [{severity}] {alert.title} "
-            f"(confidence={confidence:.2f}, gated={gated})"
+            f"(prediction={prediction}, confidence={confidence:.2f}, gated={gated})"
         )
 
         # Broadcast via WebSocket
@@ -140,8 +162,7 @@ def classify_network_event(self, event_id: str):
         else:
             logger.info(
                 f"[Gate] Auto-playbook suppressed for alert {alert.id} — "
-                f"confidence {confidence:.2f} < {AUTO_PLAYBOOK_MIN_CONFIDENCE} "
-                f"or severity '{severity}' not in {AUTO_PLAYBOOK_MIN_SEVERITIES}"
+                f"prediction={prediction}, confidence={confidence:.2f}, severity={severity}"
             )
 
     return {"prediction": prediction, "confidence": confidence, "is_threat": is_threat}
@@ -368,17 +389,19 @@ def _confidence_to_severity(attack_type: str, confidence: float) -> str:
     return "LOW"
 
 
-def _should_gate_playbook(severity: str, confidence: float) -> bool:
+def _should_gate_playbook(severity: str, confidence: float | None, attack_type: str | None = None) -> bool:
     """
     Determine whether an auto-playbook should be suppressed (gated).
 
     Returns True (gate/suppress) if:
-      - confidence is below AUTO_PLAYBOOK_MIN_CONFIDENCE, OR
-      - severity is not in AUTO_PLAYBOOK_MIN_SEVERITIES (HIGH/CRITICAL)
-
-    This prevents false-positive iptables blocks from disrupting business
-    operations when the ML model is less certain about its classification.
+      - confidence is None or below AUTO_PLAYBOOK_MIN_CONFIDENCE, OR
+      - attack_type is UNSCORED / UNKNOWN / NORMAL, OR
+      - severity is not in AUTO_PLAYBOOK_MIN_SEVERITIES (HIGH/CRITICAL).
     """
+    if confidence is None:
+        return True
+    if attack_type in ("UNSCORED", "UNKNOWN", "NORMAL"):
+        return True
     return confidence < AUTO_PLAYBOOK_MIN_CONFIDENCE or severity not in AUTO_PLAYBOOK_MIN_SEVERITIES
 
 
@@ -404,6 +427,17 @@ def _broadcast_alert(alert) -> None:
 
 def _auto_trigger_playbooks(alert) -> None:
     """Auto-execute any playbooks configured for this severity level."""
+    if (
+        alert.playbook_gated
+        or alert.ml_confidence is None
+        or alert.attack_type in ("UNSCORED", "UNKNOWN", "NORMAL")
+    ):
+        logger.info(
+            f"[Gate] Refusing auto-playbook for alert {alert.id} "
+            f"(gated={alert.playbook_gated}, attack_type={alert.attack_type}, confidence={alert.ml_confidence})"
+        )
+        return
+
     from .models import Playbook
     auto_playbooks = Playbook.objects.filter(
         tenant=alert.tenant,

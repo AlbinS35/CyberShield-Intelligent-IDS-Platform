@@ -37,6 +37,7 @@ class Alert(models.Model):
         PROBE = "PROBE", "Probe / Reconnaissance"
         R2L = "R2L", "Remote to Local"
         U2R = "U2R", "User to Root"
+        UNSCORED = "UNSCORED", "Unscored"
         UNKNOWN = "UNKNOWN", "Unknown"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -63,6 +64,19 @@ class Alert(models.Model):
 
     # ML confidence
     ml_confidence = models.FloatField(null=True, blank=True)
+
+    # Preserved Suricata IDS metadata (kept separate from ML classification)
+    suricata_signature = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Original Suricata IDS rule signature (preserved separately from ML output)",
+    )
+    suricata_severity = models.CharField(
+        max_length=10,
+        choices=Severity.choices,
+        blank=True,
+        help_text="Original Suricata alert severity (preserved separately from ML output)",
+    )
 
     # Whether auto-playbook was held due to confidence gate
     playbook_gated = models.BooleanField(

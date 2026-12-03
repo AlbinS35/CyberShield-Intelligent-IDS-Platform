@@ -13,24 +13,20 @@ from ingestion.constants import (
 )
 
 
-def resolve_severity(attack_type: str, confidence: float) -> str:
+def resolve_severity(attack_type: str, confidence: float | None) -> str:
     """
     Determine alert severity based on attack type and ML confidence.
 
     Rules (in order of priority):
     1. NORMAL traffic → always INFO, no alert generated.
-    2. If confidence is too low (< ALERT_ONLY gate) → downgrade to LOW.
-    3. Otherwise → use the canonical ATTACK_SEVERITY_MAP entry.
-
-    Args:
-        attack_type: One of NORMAL, DOS, PROBE, R2L, U2R, UNKNOWN.
-        confidence: Float 0.0–1.0 from the ML classifier.
-
-    Returns:
-        Severity string: CRITICAL | HIGH | MEDIUM | LOW | INFO
+    2. UNSCORED or missing confidence → LOW.
+    3. If confidence is too low (< ALERT_ONLY gate) → downgrade to LOW.
+    4. Otherwise → use the canonical ATTACK_SEVERITY_MAP entry.
     """
     if attack_type == "NORMAL":
         return "INFO"
+    if attack_type == "UNSCORED" or confidence is None:
+        return "LOW"
 
     base_severity = ATTACK_SEVERITY_MAP.get(attack_type, "HIGH")
 
@@ -41,21 +37,17 @@ def resolve_severity(attack_type: str, confidence: float) -> str:
     return base_severity
 
 
-def should_auto_block(attack_type: str, confidence: float) -> bool:
+def should_auto_block(attack_type: str, confidence: float | None) -> bool:
     """
     Return True if the detection should trigger an automatic blocking playbook.
 
     Both conditions must be satisfied:
+    - Attack type is scored (not NORMAL/UNSCORED/UNKNOWN) and confidence is present.
     - Confidence is at or above the auto-block gate (default 0.85).
     - The resolved severity is in the AUTO_PLAYBOOK_ELIGIBLE_SEVERITIES set.
-
-    Args:
-        attack_type: Predicted class from the ML classifier.
-        confidence: Prediction confidence 0.0–1.0.
-
-    Returns:
-        bool: True if automatic playbook should fire, False if held for review.
     """
+    if confidence is None or attack_type in ("NORMAL", "UNSCORED", "UNKNOWN"):
+        return False
     if confidence < CONFIDENCE_GATE_AUTO_BLOCK:
         return False
     severity = resolve_severity(attack_type, confidence)

@@ -237,3 +237,102 @@ class NSLKDDConstantsTest(TestCase):
     def test_dst_host_srv_rerror_rate_is_last_feature(self):
         """'dst_host_srv_rerror_rate' must be the 41st (last) feature."""
         self.assertEqual(NSL_KDD_FEATURES[-1], "dst_host_srv_rerror_rate")
+
+
+class SuricataIngestionClassificationTest(TestCase):
+    """Task 2: Ensure Suricata ingestion never hardcodes ML labels or triggers auto-block from constants."""
+
+    def setUp(self):
+        self.tenant = make_tenant()
+        from detection.models import Playbook
+        self.auto_high = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Auto Block HIGH",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity="HIGH",
+            commands=["echo block {ip}"],
+            is_active=True,
+        )
+        self.auto_critical = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Auto Block CRITICAL",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity="CRITICAL",
+            commands=["echo block {ip}"],
+            is_active=True,
+        )
+
+    def test_suricata_without_flow_features_is_unscored_and_never_auto_contains(self):
+        """Suricata alert lacking usable flow metrics must be UNSCORED, null confidence, and never auto-execute playbooks."""
+        from ingestion.tasks import ingest_suricata_event
+        from detection.models import Alert, PlaybookExecution
+
+        eve_no_flow = {
+            "timestamp": "2026-10-01T12:00:00Z",
+            "event_type": "alert",
+            "src_ip": "203.0.113.55",
+            "src_port": 44444,
+            "dest_ip": "10.0.0.10",
+            "dest_port": 22,
+            "proto": "TCP",
+            "alert": {
+                "signature": "ET SCAN Potential SSH Scan",
+                "severity": 1,  # CRITICAL in Suricata — must NOT fire auto-containment
+            },
+        }
+        event_id = ingest_suricata_event(str(self.tenant.id), eve_no_flow)
+        event = NetworkEvent.objects.get(id=event_id)
+        alert = Alert.objects.get(network_event=event)
+
+        self.assertEqual(event.ml_classification, "UNSCORED")
+        self.assertIsNone(event.ml_confidence)
+        self.assertTrue(event.features_incomplete)
+        self.assertEqual(alert.attack_type, "UNSCORED")
+        self.assertIsNone(alert.ml_confidence)
+        self.assertEqual(alert.suricata_signature, "ET SCAN Potential SSH Scan")
+        self.assertEqual(alert.suricata_severity, "CRITICAL")
+        self.assertTrue(alert.playbook_gated)
+        self.assertEqual(PlaybookExecution.objects.count(), 0)
+
+    def test_suricata_with_flow_uses_ml_pipeline_and_preserves_signature(self):
+        """Suricata alert with flow telemetry must run real ML scoring without hardcoded PROBE/0.92."""
+        from unittest.mock import patch
+        from ingestion.tasks import ingest_suricata_event
+        from detection.models import Alert, PlaybookExecution
+
+        eve_with_flow = {
+            "timestamp": "2026-10-01T12:05:00Z",
+            "event_type": "alert",
+            "src_ip": "198.51.100.88",
+            "src_port": 51234,
+            "dest_ip": "10.0.0.20",
+            "dest_port": 80,
+            "proto": "TCP",
+            "alert": {
+                "signature": "ET DOS Possible SYN Flood",
+                "severity": 2,
+            },
+            "flow": {
+                "duration": 1.5,
+                "bytes_toserver": 0,
+                "bytes_toclient": 0,
+                "pkts_toserver": 120,
+                "pkts_toclient": 0,
+            },
+            "tcp": {"syn": True},
+        }
+        # Mock classifier.predict to return low-confidence DOS (0.72 < 0.85 gate)
+        with patch("detection.core_ml.inference.classifier.predict", return_value=("DOS", 0.72)):
+            event_id = ingest_suricata_event(str(self.tenant.id), eve_with_flow)
+
+        event = NetworkEvent.objects.get(id=event_id)
+        alert = Alert.objects.get(network_event=event)
+
+        self.assertEqual(event.ml_classification, "DOS")
+        self.assertAlmostEqual(event.ml_confidence, 0.72)
+        self.assertEqual(alert.attack_type, "DOS")
+        self.assertAlmostEqual(alert.ml_confidence, 0.72)
+        self.assertEqual(alert.suricata_signature, "ET DOS Possible SYN Flood")
+        self.assertEqual(alert.suricata_severity, "HIGH")
+        self.assertTrue(alert.playbook_gated)
+        self.assertEqual(PlaybookExecution.objects.count(), 0)
