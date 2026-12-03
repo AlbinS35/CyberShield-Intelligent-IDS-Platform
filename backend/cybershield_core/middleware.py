@@ -8,10 +8,13 @@ import logging
 from django.utils import timezone
 from django.utils.deprecation import MiddlewareMixin
 
+from .ip_utils import get_client_ip
+
 logger = logging.getLogger("cybershield.audit")
 
 AUDIT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 EXCLUDED_PATHS = {"/api/auth/refresh/", "/api/schema/", "/api/docs/"}
+MAX_LOGIN_AUDIT_BODY_BYTES = 16 * 1024  # 16 KB cap for login target inspection
 
 
 class AuditLogMiddleware(MiddlewareMixin):
@@ -105,15 +108,25 @@ class AuditLogMiddleware(MiddlewareMixin):
         email = ""
         tenant_hint = request.META.get("HTTP_X_TENANT_ID", "") or ""
         try:
+            raw_len = request.META.get("CONTENT_LENGTH")
+            if raw_len:
+                try:
+                    if int(raw_len) > MAX_LOGIN_AUDIT_BODY_BYTES:
+                        return {"email": "", "tenant_id": tenant_hint}
+                except (TypeError, ValueError):
+                    return {"email": "", "tenant_id": tenant_hint}
+
             content_type = request.META.get("CONTENT_TYPE", "")
-            if "application/json" in content_type and request.body:
-                payload = json.loads(request.body.decode("utf-8"))
-                if isinstance(payload, dict):
-                    email = str(payload.get("email") or "").strip()
-                    if not tenant_hint:
-                        tenant_hint = str(
-                            payload.get("tenant_id") or payload.get("tenant") or ""
-                        ).strip()
+            if "application/json" in content_type:
+                body = request.body  # Cached by Django; safe for downstream DRF views
+                if body and len(body) <= MAX_LOGIN_AUDIT_BODY_BYTES:
+                    payload = json.loads(body.decode("utf-8"))
+                    if isinstance(payload, dict):
+                        email = str(payload.get("email") or "").strip()
+                        if not tenant_hint:
+                            tenant_hint = str(
+                                payload.get("tenant_id") or payload.get("tenant") or ""
+                            ).strip()
             elif request.POST:
                 email = str(request.POST.get("email") or "").strip()
                 if not tenant_hint:
@@ -155,7 +168,4 @@ class AuditLogMiddleware(MiddlewareMixin):
 
     @staticmethod
     def _get_client_ip(request):
-        x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-        if x_forwarded_for:
-            return x_forwarded_for.split(",")[0].strip()
-        return request.META.get("REMOTE_ADDR", "unknown")
+        return get_client_ip(request)

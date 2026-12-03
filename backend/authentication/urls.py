@@ -14,6 +14,7 @@ from .views import (
     CookieTokenBlacklistView,
     PasswordResetRequestView,
     PasswordResetConfirmView,
+    DebugIPHeadersView,
 )
 
 urlpatterns = [
@@ -43,4 +44,7 @@ urlpatterns = [
 
     # POST  /api/auth/google/        → Google access token sign-in/up
     path("google/", GoogleLoginView.as_view(), name="google_login"),
+
+    # GET   /api/auth/debug-ip/      → TEMPORARY Task 12 proxy header diagnostic (admin only)
+    path("debug-ip/", DebugIPHeadersView.as_view(), name="debug_ip_headers"),
 ]

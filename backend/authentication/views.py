@@ -20,13 +20,14 @@ from .serializers import (
 from .permissions import IsSuperAdmin, IsSysAdmin
 
 
-from rest_framework.throttling import ScopedRateThrottle
+from cybershield_core.ip_utils import get_client_ip
+from cybershield_core.throttles import TrustedIPScopedRateThrottle
 
 
 class CyberShieldTokenObtainPairView(TokenObtainPairView):
     """Custom login view returning JWT pair + embedded user profile."""
     serializer_class = CyberShieldTokenObtainPairSerializer
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [TrustedIPScopedRateThrottle]
     throttle_scope = "login_attempts"
 
     def post(self, request, *args, **kwargs):
@@ -58,8 +59,7 @@ class CyberShieldTokenObtainPairView(TokenObtainPairView):
             user_data = response.data.get("user", {})
             user_id = user_data.get("id") if isinstance(user_data, dict) else None
             if user_id:
-                x_forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR")
-                ip = x_forwarded_for.split(",")[0] if x_forwarded_for else request.META.get("REMOTE_ADDR")
+                ip = get_client_ip(request)
                 User.objects.filter(pk=user_id).update(last_login_ip=ip)
         return response
 
@@ -83,7 +83,7 @@ class UserRegistrationView(generics.CreateAPIView):
     """
     serializer_class = UserRegistrationSerializer
     permission_classes = [permissions.AllowAny]
-    throttle_classes = [ScopedRateThrottle]
+    throttle_classes = [TrustedIPScopedRateThrottle]
     throttle_scope = "registration"
 
     def create(self, request, *args, **kwargs):
@@ -101,6 +101,29 @@ class TenantListView(generics.ListAPIView):
     serializer_class = TenantSerializer
     permission_classes = [permissions.AllowAny]
     queryset = Tenant.objects.filter(is_active=True).order_by("name")
+
+
+class DebugIPHeadersView(APIView):
+    """
+    TEMPORARY (Task 12 Step 1): Admin-only diagnostic endpoint to inspect raw
+    proxy headers on Render vs Vercel rewrite. Remove after proxy measurement.
+    """
+    permission_classes = [permissions.IsAuthenticated, IsSysAdmin]
+
+    def get(self, request, *args, **kwargs):
+        from django.conf import settings as django_settings
+
+        return Response(
+            {
+                "remote_addr": request.META.get("REMOTE_ADDR"),
+                "x_forwarded_for": request.META.get("HTTP_X_FORWARDED_FOR"),
+                "x_real_ip": request.META.get("HTTP_X_REAL_IP"),
+                "forwarded": request.META.get("HTTP_FORWARDED"),
+                "resolved_client_ip": get_client_ip(request),
+                "trusted_proxy_count": getattr(django_settings, "TRUSTED_PROXY_COUNT", 0),
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class GoogleLoginView(APIView):

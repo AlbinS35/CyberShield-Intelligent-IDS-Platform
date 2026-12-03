@@ -559,3 +559,134 @@ class BruteForceTenantAttributionTest(TestCase):
         block = IPBlocklist.objects.get(ip_address="198.51.100.88")
         self.assertIsNone(block.tenant)
         self.assertTrue(block.is_global)
+
+
+class SafeClientIPExtractionTest(TestCase):
+    """Task 12: Verify get_client_ip(), throttle consistency, middleware body guard, and pooler config."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client = APIClient()
+        self.tenant = Tenant.objects.create(name="IP Org", slug="ip-org")
+        self.analyst = User.objects.create_user(
+            email="ipanalyst@iporg.test",
+            password="ValidPassword123!",
+            first_name="Ip",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant,
+        )
+        self.sys_admin = User.objects.create_user(
+            email="ipadmin@iporg.test",
+            password="ValidPassword123!",
+            first_name="Ip",
+            last_name="Admin",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant,
+        )
+
+    def test_spoofed_leftmost_xff_ignored_and_malformed_falls_back(self):
+        from django.test import RequestFactory, override_settings
+        from cybershield_core.ip_utils import get_client_ip
+
+        rf = RequestFactory()
+        req = rf.get(
+            "/api/auth/login/",
+            REMOTE_ADDR="10.20.30.40",
+            HTTP_X_FORWARDED_FOR="203.0.113.99, 198.51.100.55",
+        )
+        with override_settings(TRUSTED_PROXY_COUNT=0):
+            self.assertEqual(get_client_ip(req), "10.20.30.40")
+
+        with override_settings(TRUSTED_PROXY_COUNT=1):
+            # Spoofed leftmost 203.0.113.99 must NOT be returned; proxy-appended rightmost wins
+            self.assertEqual(get_client_ip(req), "198.51.100.55")
+
+        bad_req = rf.get(
+            "/api/auth/login/",
+            REMOTE_ADDR="10.20.30.40",
+            HTTP_X_FORWARDED_FOR="not-an-ip, <script>",
+        )
+        with override_settings(TRUSTED_PROXY_COUNT=1):
+            self.assertEqual(get_client_ip(bad_req), "10.20.30.40")
+
+    def test_rotating_fake_xff_headers_cannot_bypass_bruteforce_or_throttle(self):
+        from django.test import override_settings
+
+        fake_headers = [
+            "203.0.113.1, 198.51.100.200",
+            "203.0.113.2, 198.51.100.200",
+            "203.0.113.3, 198.51.100.200",
+            "203.0.113.4, 198.51.100.200",
+            "203.0.113.5, 198.51.100.200",
+        ]
+        with override_settings(TRUSTED_PROXY_COUNT=1):
+            for xff in fake_headers:
+                resp = self.client.post(
+                    "/api/auth/login/",
+                    {"email": "ipanalyst@iporg.test", "password": "WrongPassword!"},
+                    format="json",
+                    REMOTE_ADDR="10.0.0.1",
+                    HTTP_X_FORWARDED_FOR=xff,
+                )
+                self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
+
+            # 6th attempt with yet another fake leftmost XFF must be throttled (429)
+            throttled = self.client.post(
+                "/api/auth/login/",
+                {"email": "ipanalyst@iporg.test", "password": "WrongPassword!"},
+                format="json",
+                REMOTE_ADDR="10.0.0.1",
+                HTTP_X_FORWARDED_FOR="203.0.113.99, 198.51.100.200",
+            )
+            self.assertEqual(throttled.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+        block = IPBlocklist.objects.get(ip_address="198.51.100.200")
+        self.assertEqual(block.tenant_id, self.tenant.id)
+
+    def test_login_succeeds_and_passwords_never_logged_by_middleware(self):
+        secret_pw = "ValidPassword123!"
+        with self.assertLogs("cybershield.audit", level="INFO") as cm:
+            resp = self.client.post(
+                "/api/auth/login/",
+                {"email": "ipanalyst@iporg.test", "password": secret_pw},
+                format="json",
+                REMOTE_ADDR="198.51.100.210",
+            )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertIn("access", resp.data)
+        self.assertFalse(any(secret_pw in msg for msg in cm.output))
+
+    def test_debug_ip_endpoint_requires_sys_admin_and_reports_headers(self):
+        self.assertEqual(
+            self.client.get("/api/auth/debug-ip/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
+        )
+        self.client.force_authenticate(user=self.analyst)
+        self.assertEqual(
+            self.client.get("/api/auth/debug-ip/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.client.force_authenticate(user=self.sys_admin)
+        resp = self.client.get(
+            "/api/auth/debug-ip/",
+            REMOTE_ADDR="10.0.0.2",
+            HTTP_X_FORWARDED_FOR="203.0.113.50",
+            HTTP_X_REAL_IP="203.0.113.50",
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(resp.data["remote_addr"], "10.0.0.2")
+        self.assertEqual(resp.data["x_forwarded_for"], "203.0.113.50")
+        self.assertEqual(resp.data["x_real_ip"], "203.0.113.50")
+
+    def test_pgbouncer_pooler_detection_enables_disable_server_side_cursors(self):
+        from cybershield_core.settings import _uses_pgbouncer_pooler
+
+        self.assertTrue(
+            _uses_pgbouncer_pooler("postgresql://user:pass@aws-0-ap-south-1.pooler.supabase.com:6543/postgres")
+        )
+        self.assertFalse(
+            _uses_pgbouncer_pooler("postgresql://user:pass@localhost:5432/cybershield_db")
+        )

@@ -139,7 +139,24 @@ _db_config = dj_database_url.config(
 # dj-database-url v2+ removed ssl_require; pass SSL via OPTIONS instead
 if _ssl_required:
     _db_config.setdefault("OPTIONS", {})["sslmode"] = "require"
+
+# PgBouncer transaction pooling (e.g. Supabase pooler port 6543) breaks server-side cursors
+def _uses_pgbouncer_pooler(db_url: str) -> bool:
+    """Return True if the Postgres URL targets PgBouncer / Supabase transaction pooler."""
+    lower = (db_url or "").lower()
+    return ":6543" in lower or "pooler" in lower or "pgbouncer=true" in lower
+
+
+_raw_disable_cursors = config("DISABLE_SERVER_SIDE_CURSORS", default=None)
+if _raw_disable_cursors is not None:
+    _db_config["DISABLE_SERVER_SIDE_CURSORS"] = _parse_bool_env(_raw_disable_cursors, default=False)
+elif _uses_pgbouncer_pooler(_db_url):
+    _db_config["DISABLE_SERVER_SIDE_CURSORS"] = True
+
 DATABASES = {"default": _db_config}
+
+# Number of trusted reverse proxies in front of Django (0 = use REMOTE_ADDR only)
+TRUSTED_PROXY_COUNT = max(0, config("TRUSTED_PROXY_COUNT", default=0, cast=int))
 
 # ─── Cache Backend ────────────────────────────────────────────────────────────
 def _build_cache_config(redis_url: str, is_testing: bool = False) -> dict:
@@ -215,9 +232,10 @@ REST_FRAMEWORK = {
     "PAGE_SIZE": 25,
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     "DEFAULT_THROTTLE_CLASSES": [
-        "rest_framework.throttling.AnonRateThrottle",
-        "rest_framework.throttling.UserRateThrottle",
+        "cybershield_core.throttles.TrustedIPAnonRateThrottle",
+        "cybershield_core.throttles.TrustedIPUserRateThrottle",
     ],
+    "NUM_PROXIES": TRUSTED_PROXY_COUNT,
     "DEFAULT_THROTTLE_RATES": {
         "anon": config("DRF_ANON_THROTTLE_RATE", default="100/day"),
         "user": config("DRF_USER_THROTTLE_RATE", default="10000/day"),
