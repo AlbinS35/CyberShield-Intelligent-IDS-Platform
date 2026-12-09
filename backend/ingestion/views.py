@@ -80,6 +80,7 @@ class SuricataIngestView(generics.GenericAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        from django.conf import settings as django_settings
         from .tasks import ingest_suricata_event
 
         events    = request.data.get("events", [])
@@ -91,21 +92,39 @@ class SuricataIngestView(generics.GenericAPIView):
         if not isinstance(events, list):
             return Response({"error": "'events' must be a list."}, status=status.HTTP_400_BAD_REQUEST)
 
+        batch = events[:500]  # cap at 500 per call
+
+        if getattr(django_settings, "USE_REDIS_STREAMS", False):
+            try:
+                from .streams import publish_telemetry_batch
+                entry_ids = publish_telemetry_batch(
+                    tenant_id=str(tenant_id),
+                    events=batch,
+                    event_source="SURICATA",
+                )
+                return Response(
+                    {
+                        "queued": len(entry_ids),
+                        "message": f"{len(entry_ids)} Suricata events queued via Redis Streams.",
+                    },
+                    status=status.HTTP_202_ACCEPTED,
+                )
+            except Exception as exc:
+                import logging
+                logging.getLogger("cybershield.ingestion.views").warning(
+                    f"[Stream] Publish failed ({exc}); falling back to Celery task queue."
+                )
+
         queued = 0
-        errors = []
-        for event in events[:500]:  # cap at 500 per call
+        for event in batch:
             try:
                 ingest_suricata_event.delay(tenant_id, event)
                 queued += 1
-            except Exception as e:
-                import traceback
-                errors.append(traceback.format_exc())
-
-        if errors:
-            return Response(
-                {"detail": "Internal Server Error", "traceback": errors[0]},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+            except Exception:
+                return Response(
+                    {"detail": "Failed to enqueue Suricata event batch."},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
 
         return Response(
             {"queued": queued, "message": f"{queued} Suricata events queued for ingestion."},
@@ -239,6 +258,13 @@ class IngestionStatusView(APIView):
 
         report["celery_queue_healthy"] = celery_healthy
         report["celery_detail"]        = celery_detail
+
+        # ── Redis Streams status (Phase 2) ────────────────────────────────────
+        from django.conf import settings as django_settings
+        from .streams import get_stream_metrics
+
+        report["redis_streams_enabled"] = getattr(django_settings, "USE_REDIS_STREAMS", False)
+        report["redis_streams"] = get_stream_metrics()
 
         # ── Total ingestion summary ───────────────────────────────────────────
         report["total_events_24h"] = NetworkEvent.objects.filter(

@@ -236,6 +236,66 @@ def _has_usable_flow_features(eve: dict) -> bool:
     return False
 
 
+def create_unscored_suricata_event_and_alert(
+    tenant,
+    suricata_event: dict,
+    normalized: dict,
+    signature: str,
+    suricata_sev: str,
+    stream_event_id: str = "",
+    queue_rehash: bool = True,
+):
+    """Persist a flowless Suricata alert as UNSCORED with null confidence and gated containment."""
+    from detection.core_ml.inference import classifier
+    from detection.models import Alert
+    from detection.tasks import _broadcast_alert, rehash_event_batch
+    from .models import NetworkEvent
+
+    if not classifier.is_loaded:
+        classifier.load()
+
+    event = NetworkEvent.objects.create(
+        tenant=tenant,
+        raw_data=suricata_event,
+        log_hash="",
+        event_source=NetworkEvent.Source.SURICATA,
+        stream_event_id=stream_event_id,
+        is_threat=True,
+        ml_classification="UNSCORED",
+        ml_confidence=None,
+        features_incomplete=True,
+        missing_features=classifier.required_feature_columns,
+        **normalized,
+    )
+
+    if queue_rehash:
+        rehash_event_batch.delay([str(event.id)])
+
+    alert = Alert.objects.create(
+        tenant=tenant,
+        network_event=event,
+        title=f"[Suricata] {signature}",
+        description=(
+            f"Suricata IDS rule triggered: '{signature}' (severity={suricata_sev}). "
+            f"Traffic from {normalized.get('source_ip', 'Unknown')} "
+            f"to {normalized.get('destination_ip', 'Unknown')} "
+            f"on port {normalized.get('destination_port', '?')}. "
+            "Event marked UNSCORED (no usable flow features); auto-containment disabled."
+        ),
+        severity=suricata_sev,
+        attack_type=Alert.AttackType.UNSCORED,
+        source_ip=normalized.get("source_ip"),
+        destination_ip=normalized.get("destination_ip"),
+        ml_confidence=None,
+        suricata_signature=signature,
+        suricata_severity=suricata_sev,
+        playbook_gated=True,
+    )
+
+    _broadcast_alert(alert)
+    return event, alert
+
+
 @shared_task(bind=True, max_retries=2, default_retry_delay=15)
 def ingest_suricata_event(self, tenant_id: str, suricata_event: dict):
     """
@@ -288,49 +348,14 @@ def ingest_suricata_event(self, tenant_id: str, suricata_event: dict):
             return str(event.id)
 
         # No usable flow features — mark UNSCORED with null confidence; never auto-contain
-        from detection.core_ml.inference import classifier
-        if not classifier.is_loaded:
-            classifier.load()
-
-        event = NetworkEvent.objects.create(
+        event, _alert = create_unscored_suricata_event_and_alert(
             tenant=tenant,
-            raw_data=suricata_event,
-            log_hash="",
-            event_source=NetworkEvent.Source.SURICATA,
-            is_threat=True,
-            ml_classification="UNSCORED",
-            ml_confidence=None,
-            features_incomplete=True,
-            missing_features=classifier.required_feature_columns,
-            **normalized,
+            suricata_event=suricata_event,
+            normalized=normalized,
+            signature=signature,
+            suricata_sev=suricata_sev,
+            queue_rehash=True,
         )
-
-        from detection.tasks import rehash_event_batch, _broadcast_alert
-        rehash_event_batch.delay([str(event.id)])
-
-        from detection.models import Alert
-        alert = Alert.objects.create(
-            tenant=tenant,
-            network_event=event,
-            title=f"[Suricata] {signature}",
-            description=(
-                f"Suricata IDS rule triggered: '{signature}' (severity={suricata_sev}). "
-                f"Traffic from {normalized.get('source_ip', 'Unknown')} "
-                f"to {normalized.get('destination_ip', 'Unknown')} "
-                f"on port {normalized.get('destination_port', '?')}. "
-                "Event marked UNSCORED (no usable flow features); auto-containment disabled."
-            ),
-            severity=suricata_sev,
-            attack_type=Alert.AttackType.UNSCORED,
-            source_ip=normalized.get("source_ip"),
-            destination_ip=normalized.get("destination_ip"),
-            ml_confidence=None,
-            suricata_signature=signature,
-            suricata_severity=suricata_sev,
-            playbook_gated=True,
-        )
-
-        _broadcast_alert(alert)
 
         logger.info(
             f"[Suricata] Unscored alert created: [{suricata_sev}] {signature} "
@@ -386,3 +411,25 @@ def _normalize_suricata_event(eve: dict) -> dict:
         "agent_hostname":   eve.get("host", "suricata-sensor"),
         "wazuh_alert_id":   "",     # not a Wazuh alert
     }
+
+
+@shared_task(bind=True, ignore_result=True)
+def drain_telemetry_stream(self, consumer_name: str = "celery-stream-worker", batch_size: int = 100, max_batches: int = 10):
+    """Consume buffered telemetry messages from Redis Streams using XREADGROUP + XACK."""
+    from .streams import claim_stale_pending, consume_stream_batch
+
+    totals = {"consumed": 0, "processed": 0, "acked": 0, "duplicates_skipped": 0, "dropped": 0, "errors": 0}
+    try:
+        reclaimed = claim_stale_pending(consumer_name=consumer_name, count=batch_size)
+        for k in totals:
+            totals[k] += reclaimed.get(k, 0)
+
+        for _ in range(max_batches):
+            res = consume_stream_batch(consumer_name=consumer_name, batch_size=batch_size, block_ms=50)
+            for k in totals:
+                totals[k] += res.get(k, 0)
+            if res["consumed"] < batch_size:
+                break
+    except Exception as exc:
+        logger.warning(f"[Stream] Drain skipped/failed: {exc}")
+    return totals

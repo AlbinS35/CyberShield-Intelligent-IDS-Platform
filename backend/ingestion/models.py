@@ -68,6 +68,12 @@ class NetworkEvent(models.Model):
     # Source tracking
     event_source = models.CharField(max_length=20, choices=Source.choices, default=Source.WAZUH)
     wazuh_alert_id = models.CharField(max_length=100, blank=True, db_index=True)
+    stream_event_id = models.CharField(
+        max_length=64,
+        blank=True,
+        db_index=True,
+        help_text="Idempotency fingerprint for Redis Streams ingestion/replay safety",
+    )
     agent_hostname = models.CharField(max_length=255, blank=True)
 
     # Classification (set by ML engine post-ingestion)
@@ -95,6 +101,13 @@ class NetworkEvent(models.Model):
             models.Index(fields=["tenant", "event_timestamp"]),
             models.Index(fields=["source_ip", "is_threat"]),
             models.Index(fields=["tenant", "is_threat", "event_timestamp"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "stream_event_id"],
+                condition=~models.Q(stream_event_id=""),
+                name="uniq_tenant_stream_event_id",
+            )
         ]
 
     def __str__(self):

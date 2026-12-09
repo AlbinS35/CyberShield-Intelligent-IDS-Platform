@@ -128,6 +128,12 @@ CHANNEL_LAYERS = {
     },
 }
 
+# ─── Redis Streams Telemetry Ingestion (Phase 2) ─────────────────────────────
+USE_REDIS_STREAMS = _parse_bool_env(config("USE_REDIS_STREAMS", default="False"), default=False)
+INGESTION_STREAM_KEY = config("INGESTION_STREAM_KEY", default="cybershield:telemetry:stream")
+INGESTION_STREAM_GROUP = config("INGESTION_STREAM_GROUP", default="cybershield-workers")
+INGESTION_STREAM_MAXLEN = max(100, config("INGESTION_STREAM_MAXLEN", default=10000, cast=int))
+
 # ─── Database — PostgreSQL / Supabase / Neon support ─────────────────────────
 import dj_database_url
 _db_url = config("DATABASE_URL", default="postgres://cybershield_user:cybershield_pass@localhost:5432/cybershield_db")

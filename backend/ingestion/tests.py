@@ -485,3 +485,166 @@ class ConcurrentHashChainTest(TransactionTestCase):
         call_command("backfill_hash_chain", tenant_id=str(tenant.id))
         head.refresh_from_db()
         self.assertEqual(head.sequence, 2)
+
+
+class RedisStreamsIngestionTest(TestCase):
+    """Week 2: Verify Redis Streams producer, consumer group XREADGROUP/XACK, idempotency, recovery, and benchmark."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.tenant = Tenant.objects.create(name="Stream Org", slug="stream-org")
+        self.analyst = make_user(self.tenant)
+        self.client.force_authenticate(user=self.analyst)
+
+    def test_publish_consume_ack_and_replay_idempotency(self):
+        from ingestion.management.commands.benchmark_ingestion import InMemoryRedisStream
+        from ingestion.streams import (
+            consume_stream_batch,
+            get_stream_metrics,
+            publish_telemetry_batch,
+        )
+        from ingestion.utils import verify_event_chain
+
+        fake_redis = InMemoryRedisStream()
+        events = [
+            {
+                "event_id": "evt-flow-1",
+                "proto": "TCP",
+                "src_ip": "198.51.100.11",
+                "dest_ip": "10.0.1.10",
+                "alert": {"signature": "ET SCAN Nmap", "severity": 2},
+                "flow": {
+                    "duration": 0.5,
+                    "pkts_toserver": 10,
+                    "pkts_toclient": 8,
+                    "bytes_toserver": 1200,
+                    "bytes_toclient": 3200,
+                },
+                "tcp": {"syn": True, "ack": True},
+            },
+            {
+                "event_id": "evt-flowless-2",
+                "proto": "TCP",
+                "src_ip": "198.51.100.12",
+                "dest_ip": "10.0.1.10",
+                "alert": {"signature": "ET POLICY Raw Signature", "severity": 2},
+            },
+        ]
+
+        entry_ids = publish_telemetry_batch(
+            tenant_id=str(self.tenant.id),
+            events=events,
+            event_source="SURICATA",
+            client=fake_redis,
+            stream_key="test:stream",
+        )
+        self.assertEqual(len(entry_ids), 2)
+
+        res = consume_stream_batch(
+            consumer_name="worker-a",
+            batch_size=10,
+            block_ms=1,
+            client=fake_redis,
+            stream_key="test:stream",
+            group_name="test-grp",
+            dispatch_async=False,
+        )
+        self.assertEqual(res["consumed"], 2)
+        self.assertEqual(res["processed"], 2)
+        self.assertEqual(res["acked"], 2)
+
+        # Replay exact same events -> idempotent skip
+        publish_telemetry_batch(
+            tenant_id=str(self.tenant.id),
+            events=events,
+            event_source="SURICATA",
+            client=fake_redis,
+            stream_key="test:stream",
+        )
+        replay = consume_stream_batch(
+            consumer_name="worker-a",
+            batch_size=10,
+            block_ms=1,
+            client=fake_redis,
+            stream_key="test:stream",
+            group_name="test-grp",
+            dispatch_async=False,
+        )
+        self.assertEqual(replay["duplicates_skipped"], 2)
+        self.assertEqual(NetworkEvent.objects.filter(tenant=self.tenant).count(), 2)
+        self.assertTrue(verify_event_chain(self.tenant)["valid"])
+
+        flowless = NetworkEvent.objects.get(tenant=self.tenant, source_ip="198.51.100.12")
+        self.assertEqual(flowless.ml_classification, "UNSCORED")
+        metrics = get_stream_metrics(client=fake_redis, stream_key="test:stream", group_name="test-grp")
+        self.assertTrue(metrics["available"])
+        self.assertEqual(metrics["pending_count"], 0)
+
+    def test_claim_stale_pending_recovers_unacked_messages(self):
+        from ingestion.management.commands.benchmark_ingestion import InMemoryRedisStream
+        from ingestion.streams import (
+            claim_stale_pending,
+            ensure_consumer_group,
+            publish_telemetry_batch,
+        )
+
+        fake_redis = InMemoryRedisStream()
+        ensure_consumer_group(fake_redis, stream_key="test:reclaim", group_name="grp")
+        publish_telemetry_batch(
+            tenant_id=str(self.tenant.id),
+            events=[{"event_id": "stalled-1", "proto": "TCP", "src_ip": "198.51.100.33", "dest_ip": "10.0.1.5", "alert": {"signature": "Stalled", "severity": 2}}],
+            event_source="SURICATA",
+            client=fake_redis,
+            stream_key="test:reclaim",
+        )
+        # Simulate worker-dead reading without acking
+        read_res = fake_redis.xreadgroup("grp", "worker-dead", {"test:reclaim": ">"}, count=1, block=1)
+        self.assertEqual(len(read_res[0][1]), 1)
+
+        reclaimed = claim_stale_pending(
+            consumer_name="worker-alive",
+            min_idle_ms=0,
+            count=10,
+            client=fake_redis,
+            stream_key="test:reclaim",
+            group_name="grp",
+            dispatch_async=False,
+        )
+        self.assertEqual(reclaimed["processed"], 1)
+        self.assertEqual(reclaimed["acked"], 1)
+        self.assertEqual(NetworkEvent.objects.filter(tenant=self.tenant, source_ip="198.51.100.33").count(), 1)
+
+    def test_suricata_ingest_view_routes_via_redis_streams_when_enabled(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        payload = {
+            "events": [
+                {"src_ip": "198.51.100.44", "dest_ip": "10.0.1.20", "proto": "TCP", "alert": {"signature": "ET TEST Stream", "severity": 2}}
+            ]
+        }
+        with override_settings(USE_REDIS_STREAMS=True):
+            with patch("ingestion.streams.publish_telemetry_batch", return_value=["1700000-0"]) as mock_pub:
+                resp = self.client.post("/api/ingestion/suricata/", payload, format="json")
+                self.assertEqual(resp.status_code, status.HTTP_202_ACCEPTED)
+                self.assertEqual(resp.data["queued"], 1)
+                mock_pub.assert_called_once()
+
+    def test_benchmark_ingestion_command_runs_and_verifies_chain(self):
+        import io
+        import json
+        from django.core.management import call_command
+
+        out = io.StringIO()
+        call_command(
+            "benchmark_ingestion",
+            events=6,
+            batch_size=3,
+            mode="streams",
+            json=True,
+            stdout=out,
+        )
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["redis_streams"]["persisted"], 6)
+        self.assertEqual(data["redis_streams"]["dropped"], 0)
+        self.assertTrue(data["redis_streams"]["chain_valid"])
