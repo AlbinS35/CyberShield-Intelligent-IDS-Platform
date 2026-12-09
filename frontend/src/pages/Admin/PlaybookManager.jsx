@@ -457,6 +457,7 @@ export default function PlaybookManager() {
                 ) : (
                   executions?.map(exec => {
                     const isSuccess = exec.status === 'SUCCESS'
+                    const isSimulated = exec.status === 'SIMULATED'
                     const isDry = exec.status === 'DRY_RUN'
                     return (
                       <tr key={exec.id} className="hover:bg-navy-800/30">
@@ -467,11 +468,13 @@ export default function PlaybookManager() {
                             'inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] border font-bold',
                             isSuccess
                               ? 'bg-green-500/10 text-green-400 border-green-500/20'
-                              : isDry
-                                ? 'bg-blue-500/10 text-blue-400 border-blue-500/20'
-                                : 'bg-red-500/10 text-cyber-red border-red-500/20'
+                              : isSimulated
+                                ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                                : isDry
+                                  ? 'bg-blue-500/10 text-blue-400 border-blue-500/20'
+                                  : 'bg-red-500/10 text-cyber-red border-red-500/20'
                           )}>
-                            {isSuccess ? <CheckCircle className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
+                            {(isSuccess || isSimulated || isDry) ? <CheckCircle className="w-2.5 h-2.5" /> : <XCircle className="w-2.5 h-2.5" />}
                             {exec.status}
                           </span>
                         </td>

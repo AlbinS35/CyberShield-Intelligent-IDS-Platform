@@ -145,7 +145,7 @@ export default function AuditTrail() {
               </tr>
             ) : (
               filtered.map(entry => {
-                const isSuccess = entry.status === 'SUCCESS' || entry.status === 'RUNNING'
+                const isSuccess = entry.status === 'SUCCESS' || entry.status === 'RUNNING' || entry.status === 'SIMULATED'
                 return (
                   <tr key={entry.id} className="hover:bg-navy-800/30">
                     <td className="p-4 font-mono text-gray-500 whitespace-nowrap">

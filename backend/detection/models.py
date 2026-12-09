@@ -177,6 +177,7 @@ class PlaybookExecution(models.Model):
         PENDING = "PENDING", "Pending"
         RUNNING = "RUNNING", "Running"
         SUCCESS = "SUCCESS", "Success"
+        SIMULATED = "SIMULATED", "Simulated"
         FAILED = "FAILED", "Failed"
         DRY_RUN = "DRY_RUN", "Dry Run"
 

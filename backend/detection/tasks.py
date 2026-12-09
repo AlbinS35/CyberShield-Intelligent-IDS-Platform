@@ -485,6 +485,7 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
     combined_stdout = []
     combined_stderr = []
     final_exit_code = 0
+    ran_simulated = False
 
     try:
         for raw_cmd in playbook.commands:
@@ -524,6 +525,9 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
                 combined_stdout.append(f"[DRY RUN] Would execute: {cmd}")
                 continue
 
+            if cmd_parts[0] == "echo":
+                ran_simulated = True
+
             try:
                 result = subprocess.run(
                     cmd_parts,
@@ -537,16 +541,24 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
                 if result.returncode != 0:
                     # Host environment without CAP_NET_ADMIN or container permissions
                     logger.warning(f"OS firewall returned {result.returncode}. Falling back to virtual platform rule.")
-                    combined_stdout.append(f"[Platform Firewall] Injected virtual drop rule for {safe_ip} into CyberShield IP Blocklist.")
+                    combined_stdout.append(f"[Platform Firewall] Simulated virtual drop rule for {safe_ip} in CyberShield IP Blocklist.")
+                    ran_simulated = True
                     final_exit_code = 0
             except FileNotFoundError:
                 # Binary not installed on host (Windows dev or minimal container)
-                combined_stdout.append(f"$ {cmd}\n[Virtual Firewall] Rule enforced via CyberShield Platform Filtering.")
-                combined_stdout.append(f"[Platform Firewall] Injected virtual drop rule for {safe_ip} into IP Blocklist.")
+                combined_stdout.append(f"$ {cmd}\n[Virtual Firewall] Firewall binary unavailable; action simulated in CyberShield IP Blocklist.")
+                ran_simulated = True
                 final_exit_code = 0
 
-        final_status = PlaybookExecution.ExecStatus.SUCCESS if final_exit_code == 0 else PlaybookExecution.ExecStatus.FAILED
-        execution.status = final_status if not dry_run else PlaybookExecution.ExecStatus.DRY_RUN
+        if dry_run:
+            final_status = PlaybookExecution.ExecStatus.DRY_RUN
+        elif final_exit_code != 0:
+            final_status = PlaybookExecution.ExecStatus.FAILED
+        elif ran_simulated:
+            final_status = PlaybookExecution.ExecStatus.SIMULATED
+        else:
+            final_status = PlaybookExecution.ExecStatus.SUCCESS
+        execution.status = final_status
         execution.stdout = "\n".join(combined_stdout)
         execution.stderr = "\n".join(combined_stderr)
         execution.exit_code = final_exit_code
