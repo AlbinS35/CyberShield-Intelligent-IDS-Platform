@@ -446,3 +446,42 @@ class ConcurrentHashChainTest(TransactionTestCase):
             .values_list("chain_seq", flat=True)
         )
         self.assertEqual(seqs, list(range(1, 21)))
+
+    def test_backfill_hash_chain_command_seals_legacy_rows_idempotently(self):
+        from django.core.management import call_command
+        from ingestion.models import TenantChainHead
+        from ingestion.utils import generate_log_hash, verify_event_chain
+
+        tenant = Tenant.objects.create(name="Legacy Org", slug="legacy-org")
+        # Legacy standalone-hashed row + unhashed row
+        NetworkEvent.objects.create(
+            tenant=tenant,
+            source_ip="192.0.2.1",
+            destination_ip="10.0.0.1",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data={"legacy": 1},
+            log_hash=generate_log_hash({"legacy": 1}),
+            event_source=NetworkEvent.Source.MANUAL,
+        )
+        NetworkEvent.objects.create(
+            tenant=tenant,
+            source_ip="192.0.2.2",
+            destination_ip="10.0.0.1",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data={"legacy": 2},
+            log_hash="",
+            event_source=NetworkEvent.Source.MANUAL,
+        )
+
+        call_command("backfill_hash_chain", tenant_id=str(tenant.id))
+
+        result = verify_event_chain(tenant)
+        self.assertTrue(result["valid"], msg=result)
+        self.assertEqual(result["checked_count"], 2)
+        head = TenantChainHead.objects.get(tenant=tenant)
+        self.assertEqual(head.sequence, 2)
+
+        # Second invocation is idempotent
+        call_command("backfill_hash_chain", tenant_id=str(tenant.id))
+        head.refresh_from_db()
+        self.assertEqual(head.sequence, 2)
