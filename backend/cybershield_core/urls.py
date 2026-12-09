@@ -10,6 +10,11 @@ from django.conf import settings
 from django.conf.urls.static import static
 from django.http import HttpResponse, HttpResponseRedirect
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
+from rest_framework import permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from authentication.permissions import IsSuperAdmin
 
 from core.urls import (
     core_urlpatterns,
@@ -40,20 +45,34 @@ def health_check(_request):
     return JsonResponse({"status": "ok", "db": db_status})
 
 
-def trigger_seed(_request):
-    """Temporary endpoint to forcefully run bootstrap_db.create_seed_data() on Render."""
-    try:
-        import bootstrap_db
-        bootstrap_db.create_seed_data()
-        return HttpResponse("Seed data generated successfully!", status=200)
-    except Exception as e:
-        return HttpResponse(f"Error seeding data: {e}", status=500)
+class TriggerSeedView(APIView):
+    """Restricted seed helper: POST only, disabled when DEBUG=False, SUPER_ADMIN only."""
+    permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
+
+    def dispatch(self, request, *args, **kwargs):
+        if not settings.DEBUG:
+            return HttpResponse("Seed endpoint is disabled in production.", status=403)
+        return super().dispatch(request, *args, **kwargs)
+
+    def post(self, request):
+        try:
+            import bootstrap_db
+            bootstrap_db.create_seed_data()
+            return Response(
+                {"detail": "Seed data generated successfully."},
+                status=status.HTTP_200_OK,
+            )
+        except Exception:
+            return Response(
+                {"detail": "Error generating seed data."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
 urlpatterns = [
     path("", api_root, name="api-root"),
     path("favicon.ico", favicon, name="favicon"),
     path("api/health/", health_check, name="health-check"),
-    path("api/seed/", trigger_seed, name="trigger-seed"),
+    path("api/seed/", TriggerSeedView.as_view(), name="trigger-seed"),
 
     # ─── Django Admin ────────────────────────────────────────────────────────
     path("admin/", admin.site.urls),

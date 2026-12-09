@@ -208,15 +208,31 @@ class RBACPermissionTest(TestCase):
         self.analyst = make_user(self.tenant, email="a@test.org", role=User.Role.ANALYST)
         self.sys_admin = make_user(self.tenant, email="sa@test.org", role=User.Role.SYS_ADMIN)
 
-    def test_analyst_cannot_list_all_tenants(self):
-        """Analyst should NOT be able to access the tenant list (SysAdmin only)."""
+    def test_tenant_list_selector_exposes_only_safe_public_fields(self):
+        """GET /api/auth/tenants/ is public for login/signup selector and must not leak credentials."""
         self.client.force_authenticate(user=self.analyst)
         response = self.client.get("/api/auth/tenants/")
-        # Should be 403 Forbidden (has auth but lacks permission)
-        self.assertIn(response.status_code, [
-            status.HTTP_403_FORBIDDEN,
-            status.HTTP_404_NOT_FOUND,
-        ])
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        items = response.data.get("results", response.data)
+        self.assertGreaterEqual(len(items), 1)
+        for item in items:
+            self.assertNotIn("wazuh_api_password", item)
+            self.assertNotIn("wazuh_api_user", item)
+            self.assertNotIn("wazuh_manager_url", item)
+            self.assertNotIn("contact_email", item)
+
+    def test_seed_endpoint_blocked_in_production_and_requires_super_admin(self):
+        """POST /api/seed/ must be rejected when DEBUG=False or without SUPER_ADMIN."""
+        from django.test import override_settings
+
+        with override_settings(DEBUG=False):
+            resp = self.client.post("/api/seed/")
+            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+
+        with override_settings(DEBUG=True):
+            self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_401_UNAUTHORIZED)
+            self.client.force_authenticate(user=self.analyst)
+            self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
 
     def test_unauthenticated_cannot_access_any_api(self):
         """No token = no access to any protected endpoint."""
