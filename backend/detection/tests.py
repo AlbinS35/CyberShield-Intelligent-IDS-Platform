@@ -750,3 +750,34 @@ class Week15HonestyAndSimulatedContainmentTest(TestCase):
         list_resp = self.client.get(f"/api/detection/alerts/{alert.id}/")
         self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(list_resp.data["ml_classification"], "UNSCORED")
+
+    def test_incomplete_telemetry_gates_auto_playbook_even_at_high_confidence(self):
+        """Even if classifier returns DOS @ 0.99, features_incomplete=True must gate auto-playbooks."""
+        from unittest.mock import patch
+        from detection.models import Playbook, PlaybookExecution
+        from detection.tasks import classify_network_event
+
+        Playbook.objects.create(
+            tenant=self.tenant,
+            name="Auto Block Critical",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity=Alert.Severity.CRITICAL,
+            commands=["echo DROP {ip}"],
+            is_active=True,
+        )
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="203.0.113.250",
+            destination_ip="10.0.0.10",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data={"proto": "TCP", "flow": {"bytes_toserver": 500, "pkts_toserver": 5}},
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+
+        with patch("detection.core_ml.inference.classifier.predict", return_value=("DOS", 0.99)):
+            classify_network_event(str(event.id))
+
+        alert = Alert.objects.get(network_event=event)
+        self.assertTrue(alert.playbook_gated)
+        self.assertEqual(PlaybookExecution.objects.filter(alert=alert).count(), 0)

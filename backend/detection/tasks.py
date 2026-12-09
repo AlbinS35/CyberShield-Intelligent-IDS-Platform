@@ -117,13 +117,23 @@ def classify_network_event(self, event_id: str):
     # ── Create Alert if ML detected threat OR Suricata rule fired ─────────────
     if is_threat or suricata_sig:
         severity = _confidence_to_severity(prediction, confidence) if is_threat else (suricata_sev or "LOW")
-        gated = _should_gate_playbook(severity, confidence, attack_type=prediction)
+        gated = _should_gate_playbook(
+            severity,
+            confidence,
+            attack_type=prediction,
+            features_incomplete=features_incomplete,
+        )
         title = (
             f"[Suricata] {suricata_sig}"
             if suricata_sig
             else f"{prediction} Attack Detected from {event.source_ip or 'Unknown'}"
         )
 
+        incomplete_note = (
+            f" Telemetry incomplete ({len(missing_features)} missing feature(s)); auto-containment suppressed."
+            if features_incomplete
+            else ""
+        )
         alert = Alert.objects.create(
             tenant=event.tenant,
             network_event=event,
@@ -133,10 +143,11 @@ def classify_network_event(self, event_id: str):
                 f"with {confidence:.1%} confidence "
                 f"[{classifier.dataset_source} model]."
                 + (f" Suricata signature: '{suricata_sig}' ({suricata_sev})." if suricata_sig else "")
+                + incomplete_note
                 + (
                     f" Auto-response held: confidence {confidence:.1%} below "
                     f"{AUTO_PLAYBOOK_MIN_CONFIDENCE:.0%} threshold or non-eligible class — analyst review required."
-                    if gated else ""
+                    if (gated and not features_incomplete) else ""
                 )
             ),
             severity=severity,
@@ -389,15 +400,23 @@ def _confidence_to_severity(attack_type: str, confidence: float) -> str:
     return "LOW"
 
 
-def _should_gate_playbook(severity: str, confidence: float | None, attack_type: str | None = None) -> bool:
+def _should_gate_playbook(
+    severity: str,
+    confidence: float | None,
+    attack_type: str | None = None,
+    features_incomplete: bool = False,
+) -> bool:
     """
     Determine whether an auto-playbook should be suppressed (gated).
 
     Returns True (gate/suppress) if:
+      - telemetry is incomplete (features_incomplete=True), OR
       - confidence is None or below AUTO_PLAYBOOK_MIN_CONFIDENCE, OR
       - attack_type is UNSCORED / UNKNOWN / NORMAL, OR
       - severity is not in AUTO_PLAYBOOK_MIN_SEVERITIES (HIGH/CRITICAL).
     """
+    if features_incomplete:
+        return True
     if confidence is None:
         return True
     if attack_type in ("UNSCORED", "UNKNOWN", "NORMAL"):
@@ -427,14 +446,17 @@ def _broadcast_alert(alert) -> None:
 
 def _auto_trigger_playbooks(alert) -> None:
     """Auto-execute any playbooks configured for this severity level."""
+    event = getattr(alert, "network_event", None)
     if (
         alert.playbook_gated
         or alert.ml_confidence is None
         or alert.attack_type in ("UNSCORED", "UNKNOWN", "NORMAL")
+        or (event is not None and getattr(event, "features_incomplete", False))
     ):
         logger.info(
             f"[Gate] Refusing auto-playbook for alert {alert.id} "
-            f"(gated={alert.playbook_gated}, attack_type={alert.attack_type}, confidence={alert.ml_confidence})"
+            f"(gated={alert.playbook_gated}, attack_type={alert.attack_type}, "
+            f"confidence={alert.ml_confidence}, incomplete={getattr(event, 'features_incomplete', False)})"
         )
         return
 
