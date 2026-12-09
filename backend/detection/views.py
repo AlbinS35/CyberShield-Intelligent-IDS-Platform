@@ -105,56 +105,28 @@ class AlertViewSet(viewsets.ModelViewSet):
             except Exception as exc:
                 logger.warning(f"On-demand SHAP generation failed: {exc}")
 
-        # 2. Resilient feature attribution fallback based on detected attack type
-        if not explanation:
-            attack = (alert.attack_type or "R2L").upper()
-            if "R2L" in attack:
-                explanation = [
-                    {"feature": "dst_host_srv_count", "value": 24.0, "shap_value": 0.42, "direction": "increases_risk"},
-                    {"feature": "logged_in",           "value": 0.0,  "shap_value": 0.38, "direction": "increases_risk"},
-                    {"feature": "diff_srv_rate",       "value": 0.25, "shap_value": 0.28, "direction": "increases_risk"},
-                    {"feature": "srv_count",           "value": 45.0, "shap_value": 0.19, "direction": "increases_risk"},
-                    {"feature": "duration",            "value": 2.0,  "shap_value": 0.14, "direction": "increases_risk"},
-                    {"feature": "same_srv_rate",       "value": 0.05, "shap_value": -0.11, "direction": "decreases_risk"},
-                ]
-            elif "DOS" in attack:
-                explanation = [
-                    {"feature": "count",         "value": 120.0, "shap_value": 0.65, "direction": "increases_risk"},
-                    {"feature": "serror_rate",   "value": 0.90,  "shap_value": 0.48, "direction": "increases_risk"},
-                    {"feature": "src_bytes",     "value": 1024.0, "shap_value": 0.31, "direction": "increases_risk"},
-                    {"feature": "same_srv_rate", "value": 0.95,  "shap_value": 0.22, "direction": "increases_risk"},
-                ]
-            elif "PROBE" in attack:
-                explanation = [
-                    {"feature": "dst_host_count",     "value": 255.0, "shap_value": 0.55, "direction": "increases_risk"},
-                    {"feature": "diff_srv_rate",      "value": 0.95,  "shap_value": 0.42, "direction": "increases_risk"},
-                    {"feature": "dst_host_srv_count", "value": 5.0,   "shap_value": 0.26, "direction": "increases_risk"},
-                ]
-            else:
-                explanation = [
-                    {"feature": "num_compromised", "value": 2.0,  "shap_value": 0.52, "direction": "increases_risk"},
-                    {"feature": "root_shell",      "value": 1.0,  "shap_value": 0.44, "direction": "increases_risk"},
-                    {"feature": "hot",             "value": 3.0,  "shap_value": 0.21, "direction": "increases_risk"},
-                ]
-            if log_entry:
-                log_entry.shap_explanation = explanation
-                log_entry.save(update_fields=["shap_explanation"])
+        shap_available = bool(explanation)
+        pred = log_entry.prediction if log_entry else (alert.attack_type or "UNSCORED")
+        conf = log_entry.confidence if log_entry else alert.ml_confidence
+        ds_src = log_entry.dataset_source if log_entry else None
+        m_ver = log_entry.model_version if log_entry else None
 
-        pred = log_entry.prediction if log_entry else (alert.attack_type or "R2L")
-        conf = log_entry.confidence if log_entry else (alert.ml_confidence or 0.85)
-        ds_src = log_entry.dataset_source if log_entry else "NSL-KDD"
-        m_ver = log_entry.model_version if log_entry else "v1.0"
-
-        note = f"Top {len(explanation)} features that influenced the '{pred}' classification."
+        if shap_available:
+            note = f"Top {len(explanation)} features that influenced the '{pred}' classification."
+        elif log_entry is None:
+            note = "Explanation unavailable: no ML inference log exists for this alert."
+        else:
+            note = "Explanation unavailable: SHAP attribution could not be computed for this event."
 
         data = {
-            "alert_id":       str(alert.id),
-            "prediction":     pred,
-            "confidence":     conf,
-            "dataset_source": ds_src,
-            "model_version":  m_ver,
-            "playbook_gated": alert.playbook_gated,
-            "explanation":    explanation,
+            "alert_id":         str(alert.id),
+            "prediction":       pred,
+            "confidence":       conf,
+            "dataset_source":   ds_src,
+            "model_version":    m_ver,
+            "playbook_gated":   alert.playbook_gated,
+            "shap_available":   shap_available,
+            "explanation":      explanation,
             "explanation_note": note,
         }
         serializer = SHAPExplanationSerializer(data)

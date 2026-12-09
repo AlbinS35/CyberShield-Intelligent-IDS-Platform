@@ -37,7 +37,7 @@ class AlertSerializer(serializers.ModelSerializer):
     def get_ml_classification(self, obj):
         if obj.network_event and getattr(obj.network_event, "ml_classification", None):
             return obj.network_event.ml_classification
-        return obj.attack_type or "R2L"
+        return obj.attack_type or "UNSCORED"
 
     def get_agent_hostname(self, obj):
         if obj.network_event and getattr(obj.network_event, "agent_hostname", None):
@@ -160,10 +160,11 @@ class SHAPExplanationSerializer(serializers.Serializer):
     """
     alert_id       = serializers.UUIDField()
     prediction     = serializers.CharField()
-    confidence     = serializers.FloatField()
-    dataset_source = serializers.CharField()
-    model_version  = serializers.CharField()
+    confidence     = serializers.FloatField(allow_null=True, required=False)
+    dataset_source = serializers.CharField(allow_null=True, required=False)
+    model_version  = serializers.CharField(allow_null=True, required=False)
     playbook_gated = serializers.BooleanField()
+    shap_available = serializers.BooleanField(default=False)
     explanation    = SHAPFeatureSerializer(many=True)
     explanation_note = serializers.CharField()
 

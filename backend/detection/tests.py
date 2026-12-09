@@ -690,3 +690,56 @@ class SafeClientIPExtractionTest(TestCase):
         self.assertFalse(
             _uses_pgbouncer_pooler("postgresql://user:pass@localhost:5432/cybershield_db")
         )
+
+
+class Week15HonestyAndSimulatedContainmentTest(TestCase):
+    """Week 1.5: Verify SIMULATED playbook status and removal of fake SHAP/R2L fallbacks."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.tenant = Tenant.objects.create(name="Honest Org", slug="honest-org")
+        self.analyst = User.objects.create_user(
+            email="honest@honest.org",
+            password="ValidPassword123!",
+            first_name="Honest",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant,
+        )
+        self.client.force_authenticate(user=self.analyst)
+
+    def test_execute_playbook_marks_fallback_or_echo_as_simulated(self):
+        from detection.models import Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        playbook = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Sim Containment",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+        exec_id = execute_playbook(str(playbook.id), target_ip="203.0.113.45", dry_run=False)
+        execution = PlaybookExecution.objects.get(id=exec_id)
+        self.assertEqual(execution.status, PlaybookExecution.ExecStatus.SIMULATED)
+        self.assertNotEqual(execution.status, PlaybookExecution.ExecStatus.SUCCESS)
+
+    def test_explain_endpoint_does_not_fabricate_shap_or_defaults(self):
+        alert = Alert.objects.create(
+            tenant=self.tenant,
+            title="Flowless Alert",
+            severity=Alert.Severity.HIGH,
+            attack_type=Alert.AttackType.UNSCORED,
+            ml_confidence=None,
+        )
+        resp = self.client.get(f"/api/detection/alerts/{alert.id}/explain/")
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertFalse(resp.data["shap_available"])
+        self.assertEqual(resp.data["explanation"], [])
+        self.assertEqual(resp.data["prediction"], "UNSCORED")
+        self.assertIsNone(resp.data["confidence"])
+        self.assertIsNone(resp.data["dataset_source"])
+        self.assertIsNone(resp.data["model_version"])
+
+        list_resp = self.client.get(f"/api/detection/alerts/{alert.id}/")
+        self.assertEqual(list_resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_resp.data["ml_classification"], "UNSCORED")
