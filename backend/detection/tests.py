@@ -541,9 +541,15 @@ class BruteForceTenantAttributionTest(TestCase):
             )
             self.assertEqual(resp.status_code, status.HTTP_401_UNAUTHORIZED)
 
+        from datetime import timedelta
+        from django.utils import timezone
+
         block = IPBlocklist.objects.get(ip_address="198.51.100.77")
         self.assertEqual(block.tenant_id, self.tenant_b.id)
         self.assertFalse(block.is_global)
+        self.assertIsNotNone(block.expires_at)
+        self.assertGreater(block.expires_at, timezone.now() + timedelta(minutes=25))
+        self.assertLessEqual(block.expires_at, timezone.now() + timedelta(minutes=31))
 
     def test_brute_force_unknown_email_creates_global_null_tenant_block(self):
         """5 failed logins for unresolvable email must use tenant=None, is_global=True."""
@@ -559,6 +565,7 @@ class BruteForceTenantAttributionTest(TestCase):
         block = IPBlocklist.objects.get(ip_address="198.51.100.88")
         self.assertIsNone(block.tenant)
         self.assertTrue(block.is_global)
+        self.assertIsNotNone(block.expires_at)
 
 
 class SafeClientIPExtractionTest(TestCase):

@@ -5,6 +5,7 @@ Automatically records every state-changing API request to the audit trail.
 
 import json
 import logging
+from datetime import timedelta
 from django.utils import timezone
 from django.utils.deprecation import MiddlewareMixin
 
@@ -15,6 +16,7 @@ logger = logging.getLogger("cybershield.audit")
 AUDIT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 EXCLUDED_PATHS = {"/api/auth/refresh/", "/api/schema/", "/api/docs/"}
 MAX_LOGIN_AUDIT_BODY_BYTES = 16 * 1024  # 16 KB cap for login target inspection
+BRUTE_FORCE_BLOCK_TTL_MINUTES = 30
 
 
 class AuditLogMiddleware(MiddlewareMixin):
@@ -77,26 +79,22 @@ class AuditLogMiddleware(MiddlewareMixin):
                         })
                     )
                     from detection.models import IPBlocklist
-                    if target_tenant is not None:
-                        IPBlocklist.objects.get_or_create(
-                            ip_address=ip,
-                            tenant=target_tenant,
-                            defaults={
-                                "is_global": False,
-                                "reason": "Auto-contained: 5 failed login attempts in 5 minutes.",
-                                "is_active": True,
-                            },
-                        )
-                    else:
-                        IPBlocklist.objects.get_or_create(
-                            ip_address=ip,
-                            tenant=None,
-                            defaults={
-                                "is_global": True,
-                                "reason": "Auto-contained: 5 failed login attempts in 5 minutes (unresolved tenant).",
-                                "is_active": True,
-                            },
-                        )
+                    is_global = target_tenant is None
+                    reason = (
+                        "Auto-contained: 5 failed login attempts in 5 minutes (unresolved tenant)."
+                        if is_global
+                        else "Auto-contained: 5 failed login attempts in 5 minutes."
+                    )
+                    IPBlocklist.objects.get_or_create(
+                        ip_address=ip,
+                        tenant=target_tenant,
+                        defaults={
+                            "is_global": is_global,
+                            "reason": reason,
+                            "is_active": True,
+                            "expires_at": timezone.now() + timedelta(minutes=BRUTE_FORCE_BLOCK_TTL_MINUTES),
+                        },
+                    )
             elif response.status_code == 200:
                 cache.delete(cache_key)
 
