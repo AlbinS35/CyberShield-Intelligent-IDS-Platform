@@ -1,0 +1,357 @@
+{
+  "run_id": "eval_20261210T053108Z",
+  "data_dir": "ml_pipeline\\data\\MachineLearningCVE",
+  "corrected_labels": "not applied",
+  "split_basis": "row_order (no Timestamp column in CSVs)",
+  "split_fractions": {
+    "train": 0.7,
+    "gap_dropped": 0.1,
+    "test": 0.2
+  },
+  "day_files": [
+    {
+      "initial_rows": 225745,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 34,
+      "duplicates_dropped": 11521,
+      "clean_rows": 214190,
+      "has_timestamp": false,
+      "file": "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv",
+      "train_rows": 149933,
+      "gap_rows_dropped": 21419,
+      "test_rows": 42838
+    },
+    {
+      "initial_rows": 286467,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 371,
+      "duplicates_dropped": 180851,
+      "clean_rows": 105245,
+      "has_timestamp": false,
+      "file": "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv",
+      "train_rows": 73671,
+      "gap_rows_dropped": 10525,
+      "test_rows": 21049
+    },
+    {
+      "initial_rows": 191033,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 122,
+      "duplicates_dropped": 34735,
+      "clean_rows": 156176,
+      "has_timestamp": false,
+      "file": "Friday-WorkingHours-Morning.pcap_ISCX.csv",
+      "train_rows": 109323,
+      "gap_rows_dropped": 15617,
+      "test_rows": 31236
+    },
+    {
+      "initial_rows": 529918,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 437,
+      "duplicates_dropped": 131817,
+      "clean_rows": 397664,
+      "has_timestamp": false,
+      "file": "Monday-WorkingHours.pcap_ISCX.csv",
+      "train_rows": 278364,
+      "gap_rows_dropped": 39767,
+      "test_rows": 79533
+    },
+    {
+      "initial_rows": 288602,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 207,
+      "duplicates_dropped": 105742,
+      "clean_rows": 182653,
+      "has_timestamp": false,
+      "file": "Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv",
+      "train_rows": 127857,
+      "gap_rows_dropped": 18265,
+      "test_rows": 36531
+    },
+    {
+      "initial_rows": 170366,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 135,
+      "duplicates_dropped": 32513,
+      "clean_rows": 137718,
+      "has_timestamp": false,
+      "file": "Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv",
+      "train_rows": 96402,
+      "gap_rows_dropped": 13772,
+      "test_rows": 27544
+    },
+    {
+      "initial_rows": 445909,
+      "unmapped_dropped": 13835,
+      "inf_nan_dropped": 261,
+      "duplicates_dropped": 99692,
+      "clean_rows": 332121,
+      "has_timestamp": false,
+      "file": "Tuesday-WorkingHours.pcap_ISCX.csv",
+      "train_rows": 232484,
+      "gap_rows_dropped": 33212,
+      "test_rows": 66425
+    },
+    {
+      "initial_rows": 692703,
+      "unmapped_dropped": 0,
+      "inf_nan_dropped": 1297,
+      "duplicates_dropped": 160920,
+      "clean_rows": 530486,
+      "has_timestamp": false,
+      "file": "Wednesday-workingHours.pcap_ISCX.csv",
+      "train_rows": 371340,
+      "gap_rows_dropped": 53048,
+      "test_rows": 106098
+    }
+  ],
+  "day_class_presence": {
+    "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv": [
+      0,
+      1
+    ],
+    "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv": [
+      0,
+      2
+    ],
+    "Friday-WorkingHours-Morning.pcap_ISCX.csv": [
+      0,
+      2
+    ],
+    "Monday-WorkingHours.pcap_ISCX.csv": [
+      0
+    ],
+    "Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv": [
+      0,
+      4
+    ],
+    "Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv": [
+      0,
+      3
+    ],
+    "Tuesday-WorkingHours.pcap_ISCX.csv": [
+      0
+    ],
+    "Wednesday-workingHours.pcap_ISCX.csv": [
+      0,
+      1
+    ]
+  },
+  "evaluations": {
+    "cic20": {
+      "n_features": 20,
+      "features": [
+        "Flow Duration",
+        "Total Fwd Packets",
+        "Total Backward Packets",
+        "Total Length of Fwd Packets",
+        "Total Length of Bwd Packets",
+        "Fwd Packet Length Mean",
+        "Bwd Packet Length Mean",
+        "Flow Bytes/s",
+        "Flow Packets/s",
+        "Flow IAT Mean",
+        "Fwd IAT Mean",
+        "Bwd IAT Mean",
+        "Fwd PSH Flags",
+        "FIN Flag Count",
+        "SYN Flag Count",
+        "RST Flag Count",
+        "PSH Flag Count",
+        "ACK Flag Count",
+        "URG Flag Count",
+        "Down/Up Ratio"
+      ],
+      "train_rows_pre_smote": 1439374,
+      "train_rows_post_smote": 1510726,
+      "test_rows": 411254,
+      "smote_implementation": "sklearn_knn_smote",
+      "smote_cap_per_class": 25000,
+      "train_seconds": 83.05,
+      "model_artifact": "ml_pipeline\\results\\artifacts\\eval_20261210T053108Z_cic20_rf.pkl",
+      "scaler_artifact": "ml_pipeline\\results\\artifacts\\eval_20261210T053108Z_cic20_scaler.pkl",
+      "macro_f1": 0.5369,
+      "false_positive_rate": 0.005387,
+      "benign_false_positives": 2094,
+      "benign_total": 388682,
+      "per_class": {
+        "Normal": {
+          "precision": 0.9919,
+          "recall": 0.9946,
+          "f1": 0.9932,
+          "support": 388682
+        },
+        "DoS": {
+          "precision": 0.9567,
+          "recall": 0.859,
+          "f1": 0.9052,
+          "support": 21946
+        },
+        "Probe": {
+          "precision": 0.8067,
+          "recall": 0.7668,
+          "f1": 0.7862,
+          "support": 626
+        },
+        "R2L": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "U2R": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        }
+      },
+      "confusion_matrix": [
+        [
+          386588,
+          842,
+          115,
+          1136,
+          1
+        ],
+        [
+          3045,
+          18851,
+          0,
+          50,
+          0
+        ],
+        [
+          131,
+          12,
+          480,
+          3,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "inference_p50_ms": 51.885,
+      "inference_p95_ms": 62.699,
+      "latency_probe_samples": 500
+    },
+    "suricata16": {
+      "n_features": 16,
+      "features": [
+        "Flow Duration",
+        "Total Fwd Packets",
+        "Total Backward Packets",
+        "Total Length of Fwd Packets",
+        "Total Length of Bwd Packets",
+        "Fwd Packet Length Mean",
+        "Bwd Packet Length Mean",
+        "Flow Bytes/s",
+        "Flow Packets/s",
+        "FIN Flag Count",
+        "SYN Flag Count",
+        "RST Flag Count",
+        "PSH Flag Count",
+        "ACK Flag Count",
+        "URG Flag Count",
+        "Down/Up Ratio"
+      ],
+      "train_rows_pre_smote": 1439374,
+      "train_rows_post_smote": 1510726,
+      "test_rows": 411254,
+      "smote_implementation": "sklearn_knn_smote",
+      "smote_cap_per_class": 25000,
+      "train_seconds": 72.95,
+      "model_artifact": "ml_pipeline\\results\\artifacts\\eval_20261210T053108Z_suricata16_rf.pkl",
+      "scaler_artifact": "ml_pipeline\\results\\artifacts\\eval_20261210T053108Z_suricata16_scaler.pkl",
+      "macro_f1": 0.5385,
+      "false_positive_rate": 0.005508,
+      "benign_false_positives": 2141,
+      "benign_total": 388682,
+      "per_class": {
+        "Normal": {
+          "precision": 0.992,
+          "recall": 0.9945,
+          "f1": 0.9932,
+          "support": 388682
+        },
+        "DoS": {
+          "precision": 0.9557,
+          "recall": 0.8607,
+          "f1": 0.9057,
+          "support": 21946
+        },
+        "Probe": {
+          "precision": 0.7886,
+          "recall": 0.7987,
+          "f1": 0.7937,
+          "support": 626
+        },
+        "R2L": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        },
+        "U2R": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "support": 0
+        }
+      },
+      "confusion_matrix": [
+        [
+          386541,
+          864,
+          134,
+          1142,
+          1
+        ],
+        [
+          3011,
+          18890,
+          0,
+          45,
+          0
+        ],
+        [
+          111,
+          12,
+          500,
+          3,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      ],
+      "inference_p50_ms": 49.14,
+      "inference_p95_ms": 63.236,
+      "latency_probe_samples": 500
+    }
+  }
+}
