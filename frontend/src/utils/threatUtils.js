@@ -74,6 +74,86 @@ export const ATTACK_CONFIG = {
     bgColor: "#fecaca",    // red-200
     icon: "🚨",
   },
+  BENIGN: {
+    label: "Benign",
+    shortDesc: "Legitimate network traffic",
+    fullDesc:
+      "Benign CIC-IDS2017 flow traffic conforming to normal enterprise behavior.",
+    badgeClass: "badge-normal",
+    color: "#22c55e",
+    bgColor: "#dcfce7",
+    icon: "✅",
+  },
+  DOS_DDOS: {
+    label: "DoS / DDoS",
+    shortDesc: "Denial of Service / Distributed Flood",
+    fullDesc:
+      "High-volume or slow-rate Denial of Service / DDoS flow pattern (e.g., Hulk, GoldenEye, Slowloris, DDoS).",
+    badgeClass: "badge-critical",
+    color: "#ef4444",
+    bgColor: "#fee2e2",
+    icon: "🔴",
+  },
+  PORTSCAN: {
+    label: "PortScan",
+    shortDesc: "Port sweep / service discovery",
+    fullDesc:
+      "Systematic probing of destination ports and services indicating active reconnaissance.",
+    badgeClass: "badge-medium",
+    color: "#f59e0b",
+    bgColor: "#fef3c7",
+    icon: "🟡",
+  },
+  BRUTEFORCE: {
+    label: "BruteForce",
+    shortDesc: "Credential stuffing / Patator brute force",
+    fullDesc:
+      "Automated password guessing or login spray against SSH, FTP, or application endpoints.",
+    badgeClass: "badge-high",
+    color: "#f97316",
+    bgColor: "#ffedd5",
+    icon: "🟠",
+  },
+  WEBATTACK: {
+    label: "WebAttack",
+    shortDesc: "HTTP exploit / XSS / SQLi",
+    fullDesc:
+      "Application-layer web attack traffic such as SQL injection, cross-site scripting, or web brute force.",
+    badgeClass: "badge-critical",
+    color: "#e11d48",
+    bgColor: "#ffe4e6",
+    icon: "🚨",
+  },
+  BOT: {
+    label: "Bot",
+    shortDesc: "Automated botnet activity",
+    fullDesc:
+      "Automated command-and-control or botnet scanning traffic.",
+    badgeClass: "badge-high",
+    color: "#a855f7",
+    bgColor: "#f3e8ff",
+    icon: "🟣",
+  },
+  INFILTRATION: {
+    label: "Infiltration / Other",
+    shortDesc: "Infiltration / Heartbleed / Post-exploitation",
+    fullDesc:
+      "Deep infiltration, Heartbleed, or rare lateral-movement flow anomaly requiring immediate triage.",
+    badgeClass: "badge-critical",
+    color: "#dc2626",
+    bgColor: "#fecaca",
+    icon: "🚨",
+  },
+  UNSCORED: {
+    label: "Unscored",
+    shortDesc: "Incomplete or flowless telemetry",
+    fullDesc:
+      "Telemetry lacked required flow features for ML inference; preserved without automated containment.",
+    badgeClass: "badge-unknown",
+    color: "#64748b",
+    bgColor: "#f1f5f9",
+    icon: "⚪",
+  },
   UNKNOWN: {
     label: "Unknown Threat",
     shortDesc: "Unclassified — analyst review needed",

@@ -58,6 +58,20 @@ def classify_network_event(self, event_id: str):
     if not classifier.is_loaded:
         classifier.load()
 
+    # ── Preserve any Suricata signature metadata separately from ML output ────
+    suricata_alert = (
+        event.raw_data.get("alert", {})
+        if isinstance(event.raw_data, dict) and isinstance(event.raw_data.get("alert"), dict)
+        else {}
+    )
+    suricata_sig = str(suricata_alert.get("signature", ""))[:255]
+    suricata_sev_map = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW"}
+    suricata_sev = (
+        suricata_sev_map.get(suricata_alert.get("severity"), "MEDIUM")
+        if suricata_alert
+        else ""
+    )
+
     # ── Feature extraction ────────────────────────────────────────────────────
     features, missing_features = extract_features_with_status(
         event.raw_data,
@@ -67,8 +81,42 @@ def classify_network_event(self, event_id: str):
     if features_incomplete:
         logger.warning(
             f"[ML] NetworkEvent {event_id} has incomplete telemetry "
-            f"({len(missing_features)} missing feature(s)): {missing_features}"
+            f"({len(missing_features)} missing feature(s)): {missing_features}; "
+            "skipping scoring and marking UNSCORED."
         )
+        NetworkEvent.objects.filter(id=event_id).update(
+            ml_classification="UNSCORED",
+            ml_confidence=None,
+            is_threat=bool(suricata_sig),
+            features_incomplete=True,
+            missing_features=missing_features,
+        )
+        if suricata_sig:
+            alert = Alert.objects.create(
+                tenant=event.tenant,
+                network_event=event,
+                title=f"[Suricata] {suricata_sig}"[:255],
+                description=(
+                    f"Suricata signature triggered: '{suricata_sig}' ({suricata_sev}). "
+                    f"Telemetry incomplete ({len(missing_features)} missing feature(s)); "
+                    "marked UNSCORED with auto-containment disabled."
+                ),
+                severity=suricata_sev or "LOW",
+                attack_type=Alert.AttackType.UNSCORED,
+                source_ip=event.source_ip,
+                destination_ip=event.destination_ip,
+                ml_confidence=None,
+                suricata_signature=suricata_sig,
+                suricata_severity=suricata_sev,
+                playbook_gated=True,
+            )
+            _broadcast_alert(alert)
+        return {
+            "prediction": "UNSCORED",
+            "confidence": None,
+            "is_threat": bool(suricata_sig),
+            "features_incomplete": True,
+        }
 
     import time
     start = time.perf_counter()
@@ -76,13 +124,14 @@ def classify_network_event(self, event_id: str):
     elapsed_ms = (time.perf_counter() - start) * 1000
 
     # ── Update NetworkEvent ───────────────────────────────────────────────────
-    is_threat = prediction != "NORMAL"
+    benign_labels = {"NORMAL", "BENIGN", getattr(classifier, "benign_class", "BENIGN")}
+    is_threat = prediction not in benign_labels
     NetworkEvent.objects.filter(id=event_id).update(
         ml_classification=prediction,
         ml_confidence=confidence,
         is_threat=is_threat,
-        features_incomplete=features_incomplete,
-        missing_features=missing_features,
+        features_incomplete=False,
+        missing_features=[],
     )
 
     # ── Log inference ─────────────────────────────────────────────────────────
@@ -100,20 +149,6 @@ def classify_network_event(self, event_id: str):
     # ── Dispatch async SHAP explanation (non-blocking) ────────────────────────
     generate_shap_explanation.delay(str(log_entry.id), features)
 
-    # ── Preserve any Suricata signature metadata separately from ML output ────
-    suricata_alert = (
-        event.raw_data.get("alert", {})
-        if isinstance(event.raw_data, dict) and isinstance(event.raw_data.get("alert"), dict)
-        else {}
-    )
-    suricata_sig = str(suricata_alert.get("signature", ""))[:255]
-    suricata_sev_map = {1: "CRITICAL", 2: "HIGH", 3: "MEDIUM", 4: "LOW"}
-    suricata_sev = (
-        suricata_sev_map.get(suricata_alert.get("severity"), "MEDIUM")
-        if suricata_alert
-        else ""
-    )
-
     # ── Create Alert if ML detected threat OR Suricata rule fired ─────────────
     if is_threat or suricata_sig:
         severity = _confidence_to_severity(prediction, confidence) if is_threat else (suricata_sev or "LOW")
@@ -121,7 +156,7 @@ def classify_network_event(self, event_id: str):
             severity,
             confidence,
             attack_type=prediction,
-            features_incomplete=features_incomplete,
+            features_incomplete=False,
         )
         title = (
             f"[Suricata] {suricata_sig}"
@@ -390,12 +425,14 @@ def _extract_features(raw_data: dict) -> dict:
 
 
 def _confidence_to_severity(attack_type: str, confidence: float) -> str:
-    """Map attack type and ML confidence to Alert severity."""
-    if attack_type in ("U2R", "R2L") or confidence > 0.95:
+    """Map CIC-7 / legacy attack type and ML confidence to Alert severity."""
+    if attack_type in ("NORMAL", "BENIGN", "UNSCORED", "UNKNOWN"):
+        return "INFO" if attack_type in ("NORMAL", "BENIGN") else "LOW"
+    if attack_type in ("U2R", "R2L", "INFILTRATION", "WEBATTACK", "BRUTEFORCE") or confidence > 0.95:
         return "CRITICAL"
-    elif attack_type == "DOS" or confidence > 0.85:
+    elif attack_type in ("DOS", "DOS_DDOS", "BOT") or confidence > 0.85:
         return "HIGH"
-    elif attack_type == "PROBE" or confidence > 0.70:
+    elif attack_type in ("PROBE", "PORTSCAN") or confidence > 0.70:
         return "MEDIUM"
     return "LOW"
 
@@ -412,14 +449,14 @@ def _should_gate_playbook(
     Returns True (gate/suppress) if:
       - telemetry is incomplete (features_incomplete=True), OR
       - confidence is None or below AUTO_PLAYBOOK_MIN_CONFIDENCE, OR
-      - attack_type is UNSCORED / UNKNOWN / NORMAL, OR
+      - attack_type is UNSCORED / UNKNOWN / NORMAL / BENIGN, OR
       - severity is not in AUTO_PLAYBOOK_MIN_SEVERITIES (HIGH/CRITICAL).
     """
     if features_incomplete:
         return True
     if confidence is None:
         return True
-    if attack_type in ("UNSCORED", "UNKNOWN", "NORMAL"):
+    if attack_type in ("UNSCORED", "UNKNOWN", "NORMAL", "BENIGN"):
         return True
     return confidence < AUTO_PLAYBOOK_MIN_CONFIDENCE or severity not in AUTO_PLAYBOOK_MIN_SEVERITIES
 
@@ -450,7 +487,7 @@ def _auto_trigger_playbooks(alert) -> None:
     if (
         alert.playbook_gated
         or alert.ml_confidence is None
-        or alert.attack_type in ("UNSCORED", "UNKNOWN", "NORMAL")
+        or alert.attack_type in ("UNSCORED", "UNKNOWN", "NORMAL", "BENIGN")
         or (event is not None and getattr(event, "features_incomplete", False))
     ):
         logger.info(

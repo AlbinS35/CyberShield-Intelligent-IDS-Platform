@@ -17,11 +17,14 @@ logger = logging.getLogger("cybershield.ml")
 # ── Model paths ───────────────────────────────────────────────────────────────
 MODEL_DIR = Path(__file__).resolve().parent / "model_bin"
 
-# NSL-KDD model (primary baseline)
+# Default manifest filename (overridable via env MODEL_MANIFEST)
+DEFAULT_MODEL_MANIFEST = "suricata16_manifest.json"
+
+# NSL-KDD model (legacy fallback)
 NSL_MODEL_PATH   = MODEL_DIR / "rf_model.pkl"
 NSL_SCALER_PATH  = MODEL_DIR / "scaler.pkl"
 
-# CIC-IDS2017 model (modern dataset — preferred if available)
+# CIC-IDS2017 20-feature model (rollback option via cic20_manifest.json)
 CIC_MODEL_PATH   = MODEL_DIR / "cic_rf_model.pkl"
 CIC_SCALER_PATH  = MODEL_DIR / "cic_scaler.pkl"
 
@@ -118,40 +121,105 @@ class IntrusionClassifier:
             cls._instance._scaler       = None
             cls._instance._explainer    = None
             cls._instance._feature_cols = NSL_FEATURE_COLUMNS
+            cls._instance._class_names  = list(ATTACK_CLASSES.values())
+            cls._instance._benign_class = "NORMAL"
+            cls._instance._taxonomy     = "nsl5"
             cls._instance._dataset_src  = "NSL-KDD"
             cls._instance._model_version = "v1.0"
+            cls._instance._manifest_spec = None
         return cls._instance
 
     # ── Loading ───────────────────────────────────────────────────────────────
 
-    def load(self) -> bool:
+    @staticmethod
+    def _desired_manifest_spec() -> str:
+        env_val = os.environ.get("MODEL_MANIFEST", "").strip()
+        if env_val:
+            return env_val
+        try:
+            from django.conf import settings as django_settings
+            if django_settings.configured:
+                setting_val = getattr(django_settings, "MODEL_MANIFEST", "") or ""
+                if str(setting_val).strip():
+                    return str(setting_val).strip()
+        except Exception:
+            pass
+        return DEFAULT_MODEL_MANIFEST
+
+    def load(self, manifest_name: Optional[str] = None) -> bool:
         """
-        Load model and scaler. Prefers CIC-IDS2017 model if available,
-        falls back to NSL-KDD. Returns True if any model was loaded.
+        Load model and scaler from MODEL_MANIFEST (default: suricata16_manifest.json).
+        Falls back to legacy CIC-20 or NSL-KDD models if manifest is absent.
         """
+        import json
         import joblib
-        # Try CIC-IDS2017 first
+
+        spec = (manifest_name or self._desired_manifest_spec()).strip()
+        manifest_path = Path(spec)
+        if not manifest_path.is_absolute():
+            manifest_path = MODEL_DIR / manifest_path
+
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                model_path = MODEL_DIR / manifest["model_file"]
+                scaler_file = manifest.get("scaler_file")
+                scaler_path = (MODEL_DIR / scaler_file) if scaler_file else None
+                if model_path.exists():
+                    self._model = joblib.load(model_path)
+                    if hasattr(self._model, "n_jobs"):
+                        self._model.n_jobs = 1  # single-thread avoids per-row joblib pool overhead
+                    self._scaler = joblib.load(scaler_path) if (scaler_path and scaler_path.exists()) else None
+                    self._feature_cols = list(manifest["features"])
+                    self._class_names = list(manifest["classes"])
+                    self._benign_class = str(manifest.get("benign_class", self._class_names[0]))
+                    self._taxonomy = str(manifest.get("taxonomy", "cic7"))
+                    self._dataset_src = str(manifest.get("dataset", "CIC-IDS2017"))
+                    self._model_version = str(manifest.get("version", "v3.0"))
+                    self._manifest_spec = spec
+                    self._explainer = None
+                    logger.info(
+                        f"[ML] Manifest '{manifest_path.name}' loaded ({len(self._feature_cols)} features, "
+                        f"version={self._model_version})"
+                    )
+                    return True
+            except Exception as exc:
+                logger.warning(f"[ML] Manifest '{manifest_path}' load failed ({exc}), trying legacy fallback")
+
+        # Fallback 1: Legacy CIC-IDS2017 20-feature model
         if CIC_MODEL_PATH.exists():
             try:
                 self._model  = joblib.load(CIC_MODEL_PATH)
+                if hasattr(self._model, "n_jobs"):
+                    self._model.n_jobs = 1
                 self._scaler = joblib.load(CIC_SCALER_PATH) if CIC_SCALER_PATH.exists() else None
                 self._feature_cols = CIC_FEATURE_COLUMNS
+                self._class_names  = list(ATTACK_CLASSES.values())
+                self._benign_class = "NORMAL"
+                self._taxonomy     = "nsl5"
                 self._dataset_src  = "CIC-IDS2017"
                 self._model_version = "v2.0"
-                self._explainer = None  # reset — will be built on first explain() call
+                self._manifest_spec = spec
+                self._explainer = None
                 logger.info(f"[ML] CIC-IDS2017 model loaded from {CIC_MODEL_PATH}")
                 return True
             except Exception as exc:
                 logger.warning(f"[ML] CIC model load failed ({exc}), falling back to NSL-KDD")
 
-        # Fall back to NSL-KDD
+        # Fallback 2: NSL-KDD
         if NSL_MODEL_PATH.exists():
             try:
                 self._model  = joblib.load(NSL_MODEL_PATH)
+                if hasattr(self._model, "n_jobs"):
+                    self._model.n_jobs = 1
                 self._scaler = joblib.load(NSL_SCALER_PATH) if NSL_SCALER_PATH.exists() else None
                 self._feature_cols = NSL_FEATURE_COLUMNS
+                self._class_names  = list(ATTACK_CLASSES.values())
+                self._benign_class = "NORMAL"
+                self._taxonomy     = "nsl5"
                 self._dataset_src  = "NSL-KDD"
                 self._model_version = "v1.0"
+                self._manifest_spec = spec
                 self._explainer = None
                 logger.info(f"[ML] NSL-KDD model loaded from {NSL_MODEL_PATH}")
                 return True
@@ -167,7 +235,11 @@ class IntrusionClassifier:
 
     @property
     def is_loaded(self) -> bool:
-        return self._model is not None
+        return self._model is not None and self._manifest_spec == self._desired_manifest_spec()
+
+    @property
+    def benign_class(self) -> str:
+        return self._benign_class
 
     @property
     def dataset_source(self) -> str:
@@ -213,9 +285,15 @@ class IntrusionClassifier:
             if self._scaler:
                 vector = self._scaler.transform(vector)
             proba = self._model.predict_proba(vector)[0]
-            class_idx  = int(np.argmax(proba))
-            confidence = float(proba[class_idx])
-            label      = ATTACK_CLASSES.get(class_idx, "UNKNOWN")
+            max_idx    = int(np.argmax(proba))
+            confidence = float(proba[max_idx])
+            model_classes = getattr(self._model, "classes_", None)
+            raw_cls_idx = int(model_classes[max_idx]) if model_classes is not None else max_idx
+            label = (
+                self._class_names[raw_cls_idx]
+                if 0 <= raw_cls_idx < len(self._class_names)
+                else "UNKNOWN"
+            )
             elapsed_ms = (time.perf_counter() - start) * 1000
             logger.debug(
                 f"[ML] {self._dataset_src}: {label} ({confidence:.3f}) in {elapsed_ms:.1f}ms"
@@ -323,7 +401,10 @@ class IntrusionClassifier:
             "model_type":     type(self._model).__name__,
             "n_estimators":   getattr(self._model, "n_estimators", None),
             "feature_count":  len(self._feature_cols),
-            "classes":        list(ATTACK_CLASSES.values()),
+            "manifest":       self._manifest_spec,
+            "taxonomy":       self._taxonomy,
+            "benign_class":   self._benign_class,
+            "classes":        list(self._class_names),
             "cic_model_available": CIC_MODEL_PATH.exists(),
             "nsl_model_available": NSL_MODEL_PATH.exists(),
         }

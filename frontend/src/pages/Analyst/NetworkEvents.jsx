@@ -25,6 +25,16 @@ const PROTO_TEXT = {
 }
 
 const CLASS_BADGES = {
+  // CIC-IDS2017 7-family taxonomy
+  BENIGN:       { cls: "bg-green-500/10 text-green-400 border-green-500/20",   label: "BENIGN" },
+  DOS_DDOS:     { cls: "bg-red-500/10 text-red-400 border-red-500/20",         label: "DOS / DDOS" },
+  PORTSCAN:     { cls: "bg-amber-500/10 text-amber-400 border-amber-500/20",   label: "PORTSCAN" },
+  BRUTEFORCE:   { cls: "bg-orange-500/10 text-orange-400 border-orange-500/20", label: "BRUTEFORCE" },
+  WEBATTACK:    { cls: "bg-rose-500/10 text-rose-400 border-rose-500/20",      label: "WEBATTACK" },
+  BOT:          { cls: "bg-purple-500/10 text-purple-400 border-purple-500/20", label: "BOT" },
+  INFILTRATION: { cls: "bg-red-600/15 text-red-300 border-red-500/30",         label: "INFILTRATION" },
+  UNSCORED:     { cls: "bg-slate-500/10 text-slate-400 border-slate-500/20",   label: "UNSCORED" },
+  // Legacy NSL-KDD labels
   NORMAL: { cls: "bg-green-500/10 text-green-400 border-green-500/20", label: "NORMAL" },
   DOS:    { cls: "bg-red-500/10 text-red-400 border-red-500/20",       label: "DOS" },
   PROBE:  { cls: "bg-amber-500/10 text-amber-400 border-amber-500/20", label: "PROBE" },

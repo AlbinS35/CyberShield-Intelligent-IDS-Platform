@@ -441,14 +441,21 @@ class FeatureAlignmentTest(TestCase):
         result = classify_network_event(str(event.id))
         event.refresh_from_db()
 
-        self.assertIn(result["prediction"], {"NORMAL", "DOS", "PROBE", "R2L", "U2R"})
+        self.assertIn(
+            result["prediction"],
+            {
+                "BENIGN", "DOS_DDOS", "PORTSCAN", "BRUTEFORCE", "WEBATTACK", "BOT", "INFILTRATION",
+                "NORMAL", "DOS", "PROBE", "R2L", "U2R",
+            },
+        )
         self.assertGreaterEqual(result["confidence"], 0.0)
         self.assertLessEqual(result["confidence"], 1.0)
         self.assertFalse(event.features_incomplete)
         self.assertEqual(event.missing_features, [])
 
     def test_incomplete_feature_dict_is_flagged_and_logged(self):
-        """Missing telemetry features must log a warning and set features_incomplete=True."""
+        """Missing telemetry features on cic20 manifest must log a warning and stay UNSCORED."""
+        from django.test import override_settings
         from detection.tasks import classify_network_event
 
         partial_payload = {
@@ -472,11 +479,14 @@ class FeatureAlignmentTest(TestCase):
             event_source=NetworkEvent.Source.SURICATA,
         )
 
-        with self.assertLogs("cybershield.detection.tasks", level="WARNING") as cm:
-            classify_network_event(str(event.id))
+        with override_settings(MODEL_MANIFEST="cic20_manifest.json"):
+            with self.assertLogs("cybershield.detection.tasks", level="WARNING") as cm:
+                classify_network_event(str(event.id))
 
         event.refresh_from_db()
         self.assertTrue(event.features_incomplete)
+        self.assertEqual(event.ml_classification, "UNSCORED")
+        self.assertIsNone(event.ml_confidence)
         self.assertIn("flow_iat_mean", event.missing_features)
         self.assertIn("fwd_iat_mean", event.missing_features)
         self.assertNotIn("fwd_pkt_len_mean", event.missing_features)  # derived from src_bytes / fwd_packets
@@ -770,14 +780,137 @@ class Week15HonestyAndSimulatedContainmentTest(TestCase):
             source_ip="203.0.113.250",
             destination_ip="10.0.0.10",
             protocol=NetworkEvent.Protocol.TCP,
-            raw_data={"proto": "TCP", "flow": {"bytes_toserver": 500, "pkts_toserver": 5}},
+            raw_data={
+                "proto": "TCP",
+                "alert": {"signature": "ET DOS Test", "severity": 1},
+                "flow": {"bytes_toserver": 500, "pkts_toserver": 5},
+            },
             log_hash="",
             event_source=NetworkEvent.Source.SURICATA,
         )
 
-        with patch("detection.core_ml.inference.classifier.predict", return_value=("DOS", 0.99)):
-            classify_network_event(str(event.id))
+        classify_network_event(str(event.id))
 
         alert = Alert.objects.get(network_event=event)
         self.assertTrue(alert.playbook_gated)
+        self.assertEqual(alert.attack_type, Alert.AttackType.UNSCORED)
         self.assertEqual(PlaybookExecution.objects.filter(alert=alert).count(), 0)
+
+
+class Suricata16WiringTest(TestCase):
+    """Verify suricata16 manifest loading, 16-feature Suricata scoring, UNSCORED guard, and 7-family gating."""
+
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Suricata16 Org", slug="suricata16-org")
+
+    def test_suricata16_flow_is_scored_and_benign_creates_no_alert(self):
+        from unittest.mock import patch
+        from detection.core_ml.inference import classifier
+        from detection.tasks import classify_network_event
+
+        classifier.load()
+        self.assertEqual(len(classifier.required_feature_columns), 16)
+
+        suricata_flow = {
+            "proto": "TCP",
+            "flow": {
+                "duration": 1.25,
+                "pkts_toserver": 10,
+                "pkts_toclient": 8,
+                "bytes_toserver": 1200,
+                "bytes_toclient": 3200,
+            },
+            "tcp": {"fin": False, "syn": True, "rst": False, "psh": True, "ack": True, "urg": False},
+        }
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.55",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=suricata_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+
+        res = classify_network_event(str(event.id))
+        event.refresh_from_db()
+        self.assertFalse(event.features_incomplete)
+        self.assertEqual(event.missing_features, [])
+        self.assertIn(
+            res["prediction"],
+            {"BENIGN", "DOS_DDOS", "PORTSCAN", "BRUTEFORCE", "WEBATTACK", "BOT", "INFILTRATION"},
+        )
+
+        # Explicit BENIGN check creates 0 alerts
+        benign_ev = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.56",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=suricata_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+        with patch.object(classifier, "predict", return_value=("BENIGN", 0.99)):
+            benign_res = classify_network_event(str(benign_ev.id))
+        self.assertFalse(benign_res["is_threat"])
+        self.assertEqual(Alert.objects.filter(network_event=benign_ev).count(), 0)
+
+    def test_missing_suricata16_feature_stays_unscored_without_containment(self):
+        from detection.models import MLInferenceLog, Playbook, PlaybookExecution
+        from detection.tasks import classify_network_event
+
+        Playbook.objects.create(
+            tenant=self.tenant,
+            name="Auto Block",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity=Alert.Severity.CRITICAL,
+            commands=["echo DROP {ip}"],
+            is_active=True,
+        )
+        incomplete_flow = {
+            "proto": "TCP",
+            "flow": {"duration": 1.0, "pkts_toserver": 5, "bytes_toserver": 500},
+        }
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.57",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=incomplete_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+        res = classify_network_event(str(event.id))
+        event.refresh_from_db()
+        self.assertTrue(event.features_incomplete)
+        self.assertEqual(event.ml_classification, "UNSCORED")
+        self.assertIsNone(event.ml_confidence)
+        self.assertEqual(res["prediction"], "UNSCORED")
+        self.assertEqual(MLInferenceLog.objects.filter(network_event=event).count(), 0)
+        self.assertEqual(PlaybookExecution.objects.count(), 0)
+
+    def test_all_cic7_and_legacy_classes_handled_by_gating_and_rollback(self):
+        from django.test import override_settings
+        from detection.core_ml.inference import classifier
+        from detection.tasks import _confidence_to_severity, _should_gate_playbook
+
+        for benign_cls in ("BENIGN", "NORMAL", "UNSCORED", "UNKNOWN"):
+            self.assertTrue(_should_gate_playbook("CRITICAL", 0.99, benign_cls))
+
+        for atk_cls in (
+            "DOS_DDOS", "PORTSCAN", "BRUTEFORCE", "WEBATTACK", "BOT", "INFILTRATION",
+            "DOS", "PROBE", "R2L", "U2R",
+        ):
+            sev_high = _confidence_to_severity(atk_cls, 0.90)
+            self.assertIn(sev_high, {"HIGH", "CRITICAL", "MEDIUM"})
+            self.assertTrue(_should_gate_playbook(sev_high, 0.84, atk_cls))
+
+        self.assertFalse(_should_gate_playbook(_confidence_to_severity("DOS_DDOS", 0.90), 0.90, "DOS_DDOS"))
+        self.assertFalse(_should_gate_playbook(_confidence_to_severity("WEBATTACK", 0.90), 0.90, "WEBATTACK"))
+
+        with override_settings(MODEL_MANIFEST="cic20_manifest.json"):
+            classifier.load()
+            self.assertEqual(len(classifier.required_feature_columns), 20)
+        classifier.load()
+        self.assertEqual(len(classifier.required_feature_columns), 16)

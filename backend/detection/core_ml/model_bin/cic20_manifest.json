@@ -1,0 +1,39 @@
+{
+  "version": "v2.0",
+  "dataset": "CIC-IDS2017",
+  "taxonomy": "nsl5",
+  "training_date": "2026-07-01",
+  "n_estimators": 200,
+  "model_file": "cic_rf_model.pkl",
+  "scaler_file": "cic_scaler.pkl",
+  "benign_class": "NORMAL",
+  "classes": [
+    "NORMAL",
+    "DOS",
+    "PROBE",
+    "R2L",
+    "U2R"
+  ],
+  "features": [
+    "flow_duration",
+    "fwd_packets",
+    "bwd_packets",
+    "src_bytes",
+    "dst_bytes",
+    "fwd_pkt_len_mean",
+    "bwd_pkt_len_mean",
+    "flow_bytes_s",
+    "flow_packets_s",
+    "flow_iat_mean",
+    "fwd_iat_mean",
+    "bwd_iat_mean",
+    "fwd_psh_flags",
+    "fin_flag_count",
+    "syn_flag_count",
+    "rst_flag_count",
+    "psh_flag_count",
+    "ack_flag_count",
+    "urg_flag_count",
+    "down_up_ratio"
+  ]
+}

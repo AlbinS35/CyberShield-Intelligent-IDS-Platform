@@ -32,6 +32,15 @@ class Alert(models.Model):
         ESCALATED = "ESCALATED", "Escalated"
 
     class AttackType(models.TextChoices):
+        # CIC-IDS2017 native 7-family taxonomy
+        BENIGN = "BENIGN", "Benign"
+        DOS_DDOS = "DOS_DDOS", "DoS / DDoS"
+        PORTSCAN = "PORTSCAN", "PortScan"
+        BRUTEFORCE = "BRUTEFORCE", "BruteForce"
+        WEBATTACK = "WEBATTACK", "WebAttack"
+        BOT = "BOT", "Bot"
+        INFILTRATION = "INFILTRATION", "Infiltration / Heartbleed / Other"
+        # Legacy NSL-KDD & platform values (preserved for backward compatibility)
         NORMAL = "NORMAL", "Normal"
         DOS = "DOS", "Denial of Service"
         PROBE = "PROBE", "Probe / Reconnaissance"
@@ -55,7 +64,7 @@ class Alert(models.Model):
     description = models.TextField(blank=True)
     severity = models.CharField(max_length=10, choices=Severity.choices, default=Severity.MEDIUM, db_index=True)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.NEW, db_index=True)
-    attack_type = models.CharField(max_length=10, choices=AttackType.choices, default=AttackType.UNKNOWN)
+    attack_type = models.CharField(max_length=24, choices=AttackType.choices, default=AttackType.UNKNOWN)
 
     # Source metadata
     source_ip = models.GenericIPAddressField(null=True, blank=True)

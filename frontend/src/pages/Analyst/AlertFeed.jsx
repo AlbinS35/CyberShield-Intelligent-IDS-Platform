@@ -15,33 +15,40 @@ import { useSocket } from "../../context/SocketContext"
 
 const SEVERITY_CONFIG = {
   CRITICAL: { label: "Critical", cls: "badge-critical" },
-  HIGH:     { label: "High",     cls: "badge-high" },
-  MEDIUM:   { label: "Medium",   cls: "badge-medium" },
-  LOW:      { label: "Low",      cls: "badge-low" },
-  INFO:     { label: "Info",     cls: "badge-info" },
+  HIGH: { label: "High", cls: "badge-high" },
+  MEDIUM: { label: "Medium", cls: "badge-medium" },
+  LOW: { label: "Low", cls: "badge-low" },
+  INFO: { label: "Info", cls: "badge-info" },
 }
 
 const STATUS_CONFIG = {
-  NEW:            { label: "New",          cls: "text-cyber-red" },
-  ACKNOWLEDGED:   { label: "Acknowledged", cls: "text-cyber-amber" },
-  IN_PROGRESS:    { label: "In Progress",  cls: "text-blue-400" },
-  RESOLVED:       { label: "Resolved",     cls: "text-cyber-green" },
-  FALSE_POSITIVE: { label: "False Pos.",   cls: "text-gray-500" },
-  ESCALATED:      { label: "Escalated",    cls: "text-purple-400" },
+  NEW: { label: "New", cls: "text-cyber-red" },
+  ACKNOWLEDGED: { label: "Acknowledged", cls: "text-cyber-amber" },
+  IN_PROGRESS: { label: "In Progress", cls: "text-blue-400" },
+  RESOLVED: { label: "Resolved", cls: "text-cyber-green" },
+  FALSE_POSITIVE: { label: "False Pos.", cls: "text-gray-500" },
+  ESCALATED: { label: "Escalated", cls: "text-purple-400" },
 }
 
 const CLASS_OPTIONS = [
   { value: "", label: "All Classes" },
-  { value: "dos",   label: "DoS" },
-  { value: "probe", label: "Probe" },
-  { value: "r2l",   label: "R2L" },
-  { value: "u2r",   label: "U2R" },
+  { value: "dos_ddos", label: "DoS / DDoS" },
+  { value: "portscan", label: "PortScan" },
+  { value: "bruteforce", label: "BruteForce" },
+  { value: "webattack", label: "WebAttack" },
+  { value: "bot", label: "Bot" },
+  { value: "infiltration", label: "Infiltration / Other" },
+  { value: "unscored", label: "Unscored" },
+  { value: "dos", label: "DoS (Legacy)" },
+  { value: "probe", label: "Probe (Legacy)" },
+  { value: "r2l", label: "R2L (Legacy)" },
+  { value: "u2r", label: "U2R (Legacy)" },
 ]
 
 function StatCard({ icon: Icon, label, value, color, loading }) {
   const c = {
-    cyan:  { text: "text-cyber-cyan",  bg: "bg-cyber-cyan/10",  bar: "bg-cyber-cyan" },
-    red:   { text: "text-cyber-red",   bg: "bg-cyber-red/10",   bar: "bg-cyber-red" },
+    cyan: { text: "text-cyber-cyan", bg: "bg-cyber-cyan/10", bar: "bg-cyber-cyan" },
+    red: { text: "text-cyber-red", bg: "bg-cyber-red/10", bar: "bg-cyber-red" },
     amber: { text: "text-cyber-amber", bg: "bg-cyber-amber/10", bar: "bg-cyber-amber" },
     green: { text: "text-cyber-green", bg: "bg-cyber-green/10", bar: "bg-cyber-green" },
   }[color] || { text: "text-cyber-cyan", bg: "bg-cyber-cyan/10", bar: "bg-cyber-cyan" }
@@ -68,8 +75,8 @@ function StatCard({ icon: Icon, label, value, color, loading }) {
 }
 
 function AlertRow({ alert, isNew, selected, onSelect, onView }) {
-  const sev    = SEVERITY_CONFIG[alert.severity] || SEVERITY_CONFIG.INFO
-  const status = STATUS_CONFIG[alert.status]     || { label: alert.status, cls: "text-gray-400" }
+  const sev = SEVERITY_CONFIG[alert.severity] || SEVERITY_CONFIG.INFO
+  const status = STATUS_CONFIG[alert.status] || { label: alert.status, cls: "text-gray-400" }
   return (
     <motion.div
       initial={isNew ? { opacity: 0, x: 16, backgroundColor: "rgba(0,245,255,0.07)" } : { opacity: 0 }}
@@ -85,10 +92,10 @@ function AlertRow({ alert, isNew, selected, onSelect, onView }) {
         className="w-3.5 h-3.5 accent-cyber-cyan rounded shrink-0" onClick={e => e.stopPropagation()} />
       <div className={clsx("w-2 h-2 rounded-full shrink-0", {
         "bg-cyber-red animate-pulse": alert.severity === "CRITICAL",
-        "bg-orange-500":              alert.severity === "HIGH",
-        "bg-cyber-amber":             alert.severity === "MEDIUM",
-        "bg-blue-400":                alert.severity === "LOW",
-        "bg-gray-500":                alert.severity === "INFO",
+        "bg-orange-500": alert.severity === "HIGH",
+        "bg-cyber-amber": alert.severity === "MEDIUM",
+        "bg-blue-400": alert.severity === "LOW",
+        "bg-gray-500": alert.severity === "INFO",
       })} />
       <div className="flex-1 min-w-0 grid grid-cols-12 gap-3 items-center">
         <div className="col-span-5 flex items-center gap-2 min-w-0">
@@ -153,7 +160,7 @@ function AlertDrawer({ alert, onClose }) {
           <div>
             <div className="flex items-center gap-2">
               <span className={sev.cls}>{sev.label}</span>
-              <span className="text-xs text-gray-500 font-mono">{String(alert.id).slice(0,8)}</span>
+              <span className="text-xs text-gray-500 font-mono">{String(alert.id).slice(0, 8)}</span>
             </div>
             <div className="text-sm font-semibold text-gray-100 mt-1 pr-4">{alert.title}</div>
           </div>
@@ -184,13 +191,13 @@ function AlertDrawer({ alert, onClose }) {
           </div>
           <div className="space-y-2.5">
             {[
-              ["Protocol",        alert.protocol || "TCP"],
-              ["Status",          STATUS_CONFIG[alert.status]?.label || alert.status],
-              ["ML Class",        alert.ml_classification || alert.attack_type || "R2L"],
-              ["Confidence",      alert.ml_confidence ? `${(alert.ml_confidence*100).toFixed(1)}%` : "—"],
-              ["Agent / Sensor",  alert.agent_hostname || "sensor-alpha-01"],
-              ["Affected Asset",  alert.affected_asset || "Core Gateway"],
-              ["Detected At",     format(new Date(alert.created_at), "dd MMM yyyy HH:mm:ss")],
+              ["Protocol", alert.protocol || "TCP"],
+              ["Status", STATUS_CONFIG[alert.status]?.label || alert.status],
+              ["ML Class", alert.ml_classification || alert.attack_type || "R2L"],
+              ["Confidence", alert.ml_confidence ? `${(alert.ml_confidence * 100).toFixed(1)}%` : "—"],
+              ["Agent / Sensor", alert.agent_hostname || "sensor-alpha-01"],
+              ["Affected Asset", alert.affected_asset || "Core Gateway"],
+              ["Detected At", format(new Date(alert.created_at), "dd MMM yyyy HH:mm:ss")],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between items-center text-xs border-b border-navy-700/50 pb-2">
                 <span className="text-gray-500">{label}</span>
@@ -236,17 +243,17 @@ export default function AlertFeed() {
   const queryClient = useQueryClient()
   const { subscribe } = useSocket()
 
-  const [search,      setSearch]      = useState("")
-  const [severity,    setSeverity]    = useState("")
-  const [alertClass,  setAlertClass]  = useState("")
-  const [page,        setPage]        = useState(1)
-  const [selected,    setSelected]    = useState(new Set())
+  const [search, setSearch] = useState("")
+  const [severity, setSeverity] = useState("")
+  const [alertClass, setAlertClass] = useState("")
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState(new Set())
   const [newAlertIds, setNewAlertIds] = useState(new Set())
   const [activeAlert, setActiveAlert] = useState(null)
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["alerts", "feed", page, search, severity, alertClass],
-    queryFn:  () => alertsAPI.list({ page, search: search || undefined, severity: severity || undefined, page_size: 30, ordering: "-created_at" }).then(r => r.data),
+    queryFn: () => alertsAPI.list({ page, search: search || undefined, severity: severity || undefined, page_size: 30, ordering: "-created_at" }).then(r => r.data),
     keepPreviousData: true,
     refetchInterval: 5000,
   })
@@ -260,27 +267,27 @@ export default function AlertFeed() {
     return unsub
   }, [subscribe, refetch])
 
-  const alerts   = data?.results || []
-  const total    = data?.count   || 0
+  const alerts = data?.results || []
+  const total = data?.count || 0
   const critical = alerts.filter(a => a.severity === "CRITICAL").length
-  const pending  = alerts.filter(a => a.status   === "NEW").length
-  const resolved = alerts.filter(a => a.status   === "RESOLVED").length
+  const pending = alerts.filter(a => a.status === "NEW").length
+  const resolved = alerts.filter(a => a.status === "RESOLVED").length
 
   const bulkAckMutation = useMutation({
     mutationFn: async () => { await Promise.all([...selected].map(id => alertsAPI.updateStatus(id, { status: "ACKNOWLEDGED" }))) },
-    onSuccess:  () => { toast.success(`${selected.size} alert(s) acknowledged`); setSelected(new Set()); queryClient.invalidateQueries(["alerts","feed"]) },
-    onError:    () => toast.error("Bulk acknowledge failed"),
+    onSuccess: () => { toast.success(`${selected.size} alert(s) acknowledged`); setSelected(new Set()); queryClient.invalidateQueries(["alerts", "feed"]) },
+    onError: () => toast.error("Bulk acknowledge failed"),
   })
 
   const handleExport = () => {
     const csv = [
-      ["ID","Severity","Title","Source IP","Dest IP","Status","Timestamp"].join(","),
-      ...alerts.map(a => [a.id, a.severity, `"${a.title}"`, a.source_ip||"", a.destination_ip||"", a.status, format(new Date(a.created_at),"yyyy-MM-dd HH:mm:ss")].join(","))
+      ["ID", "Severity", "Title", "Source IP", "Dest IP", "Status", "Timestamp"].join(","),
+      ...alerts.map(a => [a.id, a.severity, `"${a.title}"`, a.source_ip || "", a.destination_ip || "", a.status, format(new Date(a.created_at), "yyyy-MM-dd HH:mm:ss")].join(","))
     ].join("\n")
     const blob = new Blob([csv], { type: "text/csv" })
-    const url  = URL.createObjectURL(blob)
-    const el   = document.createElement("a")
-    el.href = url; el.download = `alerts-${format(new Date(),"yyyyMMdd")}.csv`; el.click()
+    const url = URL.createObjectURL(blob)
+    const el = document.createElement("a")
+    el.href = url; el.download = `alerts-${format(new Date(), "yyyyMMdd")}.csv`; el.click()
     URL.revokeObjectURL(url)
     toast.success("CSV exported")
   }
@@ -297,10 +304,10 @@ export default function AlertFeed() {
     <div className="space-y-5 h-full flex flex-col">
       {/* Stat Cards */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 shrink-0">
-        <StatCard icon={AlertTriangle} label="Total Active Alerts" value={total}    color="cyan"  loading={isLoading} />
-        <StatCard icon={XCircle}       label="Critical Threats"    value={critical} color="red"   loading={isLoading} />
-        <StatCard icon={ClipboardList} label="Pending Review"      value={pending}  color="amber" loading={isLoading} />
-        <StatCard icon={CheckCircle2}  label="Resolved Today"      value={resolved} color="green" loading={isLoading} />
+        <StatCard icon={AlertTriangle} label="Total Active Alerts" value={total} color="cyan" loading={isLoading} />
+        <StatCard icon={XCircle} label="Critical Threats" value={critical} color="red" loading={isLoading} />
+        <StatCard icon={ClipboardList} label="Pending Review" value={pending} color="amber" loading={isLoading} />
+        <StatCard icon={CheckCircle2} label="Resolved Today" value={resolved} color="green" loading={isLoading} />
       </div>
 
       {/* Filter Bar */}
@@ -315,7 +322,7 @@ export default function AlertFeed() {
           <select value={severity} onChange={e => { setSeverity(e.target.value); setPage(1) }}
             className="cyber-input text-xs h-9 w-28 bg-navy-800">
             <option value="">All</option>
-            {Object.entries(SEVERITY_CONFIG).map(([k,v]) => <option key={k} value={k}>{v.label}</option>)}
+            {Object.entries(SEVERITY_CONFIG).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
           </select>
         </div>
         <div className="flex items-center gap-2">
@@ -329,7 +336,7 @@ export default function AlertFeed() {
         <button onClick={() => bulkAckMutation.mutate()} disabled={selected.size === 0 || bulkAckMutation.isPending}
           className={clsx("flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium transition-all border",
             selected.size > 0 ? "bg-cyber-cyan/10 text-cyber-cyan border-cyber-cyan/30 hover:bg-cyber-cyan/20"
-                              : "bg-navy-800 text-gray-600 border-navy-700 cursor-not-allowed")}>
+              : "bg-navy-800 text-gray-600 border-navy-700 cursor-not-allowed")}>
           {bulkAckMutation.isPending ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
           Bulk Ack{selected.size > 0 ? ` (${selected.size})` : ""}
         </button>
@@ -382,12 +389,12 @@ export default function AlertFeed() {
         {total > 30 && (
           <div className="px-5 py-3 border-t border-cyber-cyan/10 flex items-center justify-between shrink-0">
             <span className="text-xs text-gray-500">
-              Showing {((page-1)*30)+1}–{Math.min(page*30, total)} of {total.toLocaleString()} alerts
+              Showing {((page - 1) * 30) + 1}–{Math.min(page * 30, total)} of {total.toLocaleString()} alerts
             </span>
             <div className="flex items-center gap-2">
-              <button onClick={() => setPage(p => Math.max(1, p-1))} disabled={page === 1} className="btn-ghost text-xs py-1 px-2">? Prev</button>
-              <span className="text-xs text-gray-400 font-mono">{page}/{Math.ceil(total/30)}</span>
-              <button onClick={() => setPage(p => p+1)} disabled={page*30 >= total} className="btn-ghost text-xs py-1 px-2">Next ?</button>
+              <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="btn-ghost text-xs py-1 px-2">? Prev</button>
+              <span className="text-xs text-gray-400 font-mono">{page}/{Math.ceil(total / 30)}</span>
+              <button onClick={() => setPage(p => p + 1)} disabled={page * 30 >= total} className="btn-ghost text-xs py-1 px-2">Next ?</button>
             </div>
           </div>
         )}
@@ -396,4 +403,5 @@ export default function AlertFeed() {
       {activeAlert && <AlertDrawer alert={activeAlert} onClose={() => setActiveAlert(null)} />}
     </div>
   )
-}
+}
+

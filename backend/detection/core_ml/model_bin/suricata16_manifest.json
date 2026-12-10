@@ -1,0 +1,37 @@
+{
+  "version": "v3.0-suricata16",
+  "dataset": "CIC-IDS2017",
+  "taxonomy": "cic7",
+  "training_date": "2026-12-10",
+  "n_estimators": 50,
+  "model_file": "suricata16_rf_model.pkl",
+  "scaler_file": "suricata16_scaler.pkl",
+  "benign_class": "BENIGN",
+  "classes": [
+    "BENIGN",
+    "DOS_DDOS",
+    "PORTSCAN",
+    "BRUTEFORCE",
+    "WEBATTACK",
+    "BOT",
+    "INFILTRATION"
+  ],
+  "features": [
+    "flow_duration",
+    "fwd_packets",
+    "bwd_packets",
+    "src_bytes",
+    "dst_bytes",
+    "fwd_pkt_len_mean",
+    "bwd_pkt_len_mean",
+    "flow_bytes_s",
+    "flow_packets_s",
+    "fin_flag_count",
+    "syn_flag_count",
+    "rst_flag_count",
+    "psh_flag_count",
+    "ack_flag_count",
+    "urg_flag_count",
+    "down_up_ratio"
+  ]
+}
