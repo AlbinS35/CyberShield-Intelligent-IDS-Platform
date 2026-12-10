@@ -1038,3 +1038,41 @@ class Suricata16WiringTest(TestCase):
         self.assertEqual(alert_dos.severity, Alert.Severity.HIGH)
         self.assertFalse(alert_dos.playbook_gated)
         self.assertEqual(PlaybookExecution.objects.filter(alert=alert_dos).count(), 1)
+
+    def test_health_endpoint_reports_model_status_and_hash_ok(self):
+        import json
+        from pathlib import Path
+        from django.test import Client, override_settings
+        from detection.core_ml.inference import MODEL_DIR, classifier
+
+        self.addCleanup(classifier.load)
+        client = Client()
+        resp = client.get("/api/health/")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertIn("model", payload)
+        self.assertTrue(payload["model"]["loaded"])
+        self.assertEqual(payload["model"]["manifest"], "suricata16_manifest.json")
+        self.assertEqual(payload["model"]["version"], "v3.0-suricata16")
+        self.assertTrue(payload["model"]["hash_ok"])
+
+        bad_manifest = Path(MODEL_DIR) / "_test_health_bad_manifest.json"
+        bad_manifest.write_text(
+            json.dumps({
+                "version": "v-broken",
+                "model_file": "_missing_health_model.pkl",
+                "model_sha256": "0" * 64,
+                "classes": ["BENIGN"],
+                "features": ["flow_duration"],
+            }),
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: bad_manifest.unlink(missing_ok=True))
+
+        with override_settings(MODEL_MANIFEST=bad_manifest.name, MODEL_ALLOW_FALLBACK=False):
+            classifier._reset_loaded_state()
+            bad_resp = client.get("/api/health/")
+            self.assertEqual(bad_resp.status_code, 200)
+            bad_model = bad_resp.json()["model"]
+            self.assertFalse(bad_model["loaded"])
+            self.assertFalse(bad_model["hash_ok"])

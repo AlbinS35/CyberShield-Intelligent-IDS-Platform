@@ -196,6 +196,44 @@ class IntrusionClassifier:
         self._explainer = None
         self._manifest_spec = None
 
+    def get_health_status(self) -> Dict[str, Any]:
+        """Return safe runtime model health status (loaded, manifest, version, hash_ok)."""
+        import json
+
+        spec = self._desired_manifest_spec()
+        manifest_path = Path(spec)
+        if not manifest_path.is_absolute():
+            manifest_path = MODEL_DIR / manifest_path
+
+        hash_ok = False
+        manifest_version = self._model_version if self.is_loaded else None
+        try:
+            if manifest_path.exists():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest_version = str(manifest.get("version") or manifest_version or "")
+                model_file = manifest.get("model_file")
+                if model_file:
+                    self._verify_artifact(MODEL_DIR / model_file, manifest.get("model_sha256"), "model")
+                    scaler_file = manifest.get("scaler_file")
+                    if scaler_file:
+                        self._verify_artifact(MODEL_DIR / scaler_file, manifest.get("scaler_sha256"), "scaler")
+                    hash_ok = True
+        except Exception:
+            hash_ok = False
+
+        if not self.is_loaded and hash_ok:
+            try:
+                self.load()
+            except Exception:
+                pass
+
+        return {
+            "loaded": bool(self.is_loaded),
+            "manifest": spec,
+            "version": self._model_version if self.is_loaded else manifest_version,
+            "hash_ok": bool(hash_ok),
+        }
+
     def load(self, manifest_name: Optional[str] = None) -> bool:
         """
         Load model and scaler from MODEL_MANIFEST (default: suricata16_manifest.json).

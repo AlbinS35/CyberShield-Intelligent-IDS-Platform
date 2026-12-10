@@ -34,15 +34,19 @@ def favicon(_request):
 
 
 def health_check(_request):
-    """Render health check endpoint — returns 200 OK."""
+    """Render health check endpoint — returns 200 OK with DB and ML model status."""
     from django.db import connection
+    from django.http import JsonResponse
+    from detection.core_ml.inference import classifier
+
     try:
         connection.ensure_connection()
         db_status = "ok"
     except Exception:
         db_status = "error"
-    from django.http import JsonResponse
-    return JsonResponse({"status": "ok", "db": db_status})
+
+    model_status = classifier.get_health_status()
+    return JsonResponse({"status": "ok", "db": db_status, "model": model_status})
 
 
 class TriggerSeedView(APIView):
