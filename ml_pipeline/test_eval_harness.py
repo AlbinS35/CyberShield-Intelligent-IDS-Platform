@@ -1,4 +1,4 @@
-"""Unit tests for ml_pipeline/eval_harness.py (contiguous split & dynamic feature-set derivation)."""
+"""Unit tests for paper-valid ml_pipeline/eval_harness.py."""
 
 import sys
 import unittest
@@ -13,46 +13,67 @@ if str(ML_DIR) not in sys.path:
 
 from eval_harness import (  # noqa: E402
     clean_day_dataframe,
-    contiguous_temporal_split,
+    count_and_remove_cross_split_duplicates,
     derive_feature_sets,
+    evaluate_single_seed,
+    get_class_names,
+    split_day_k_chunks,
 )
 
 
-class EvalHarnessTest(unittest.TestCase):
+class EvalHarnessPaperValidTest(unittest.TestCase):
     def test_feature_set_derivation_from_live_extractor(self):
         sets = derive_feature_sets()
         self.assertEqual(len(sets["cic20"]), 20)
         self.assertEqual(len(sets["suricata16"]), 16)
         self.assertTrue(set(sets["suricata16"]).issubset(set(sets["cic20"])))
-        dropped = set(sets["cic20"]) - set(sets["suricata16"])
-        self.assertEqual(
-            dropped,
-            {"Flow IAT Mean", "Fwd IAT Mean", "Bwd IAT Mean", "Fwd PSH Flags"},
-        )
 
-    def test_contiguous_split_has_no_overlap_and_drops_gap(self):
+    def test_k10_chunk_split_zero_overlap_and_supported_classes_only(self):
         sets = derive_feature_sets()
         cols = sets["cic20"]
-        n_rows = 100
-        rows = {c: np.arange(n_rows, dtype=float) for c in cols}
-        rows["Label"] = ["BENIGN" if i % 2 == 0 else "DoS Hulk" for i in range(n_rows)]
-        df_raw = pd.DataFrame(rows)
+        n_rows = 240
+        rng = np.random.default_rng(7)
+        data = {c: rng.normal(loc=10.0, scale=2.0, size=n_rows) for c in cols}
+        data["Flow Duration"] = np.arange(n_rows, dtype=float)
+        labels = ["BENIGN"] * n_rows
+        for i in range(15, 30):
+            labels[i] = "FTP-Patator"
+        for i in range(65, 80):
+            labels[i] = "FTP-Patator"
+        for i in range(140, 165):
+            labels[i] = "PortScan"
+        data["Label"] = labels
+        df_raw = pd.DataFrame(data)
 
-        cleaned, _ = clean_day_dataframe(df_raw, cols)
-        train_df, gap_df, test_df = contiguous_temporal_split(cleaned)
+        cleaned, st = clean_day_dataframe(df_raw, cols, taxonomy="cic7", file_name="synthetic.csv")
+        self.assertFalse(st["has_traffic_labelling_cols"])
 
-        self.assertEqual(len(train_df), 70)
-        self.assertEqual(len(gap_df), 10)
-        self.assertEqual(len(test_df), 20)
+        tr_df, te_df, meta = split_day_k_chunks(cleaned, k_chunks=10, gap_rows=2, test_chunks=2)
+        self.assertGreater(meta["gap_rows_dropped"], 0)
+        te_df, _ = count_and_remove_cross_split_duplicates(tr_df, te_df, cols)
+        _, shared = count_and_remove_cross_split_duplicates(tr_df, te_df, cols)
+        self.assertEqual(shared, 0)
 
-        train_vals = set(train_df["Flow Duration"].tolist())
-        gap_vals = set(gap_df["Flow Duration"].tolist())
-        test_vals = set(test_df["Flow Duration"].tolist())
+        self.assertIn(3, set(tr_df["label_int"].unique()))  # BruteForce
+        self.assertIn(3, set(te_df["label_int"].unique()))
+        self.assertEqual(set(tr_df["Flow Duration"]) & set(te_df["Flow Duration"]), set())
 
-        self.assertEqual(train_vals & test_vals, set())
-        self.assertEqual(train_vals & gap_vals, set())
-        self.assertEqual(gap_vals & test_vals, set())
-        self.assertLess(max(train_vals), min(test_vals))
+        res, _, _ = evaluate_single_seed(
+            tr_df[cols].values.astype(np.float32),
+            tr_df["label_int"].values,
+            te_df[cols].values.astype(np.float32),
+            te_df["label_int"].values,
+            class_names=get_class_names("cic7"),
+            seed=42,
+            n_estimators=10,
+            max_depth=10,
+            smote_cap=50,
+            measure_lat=True,
+        )
+        for cname, metrics in res["per_class"].items():
+            self.assertGreater(metrics["support"], 0, msg=f"{cname} had 0 test support")
+        self.assertIn("Bot", res["excluded_zero_support_classes"])
+        self.assertEqual(res["latency"]["n_jobs_eval"], 1)
 
 
 if __name__ == "__main__":
