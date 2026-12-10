@@ -12,6 +12,7 @@ Drawback mitigations implemented here:
 
 import logging
 import ipaddress
+import os
 import subprocess
 import shlex
 from datetime import datetime, timezone
@@ -23,10 +24,38 @@ logger = logging.getLogger("cybershield.detection.tasks")
 # AUTO playbooks only fire when BOTH conditions are met:
 #   1. confidence >= AUTO_PLAYBOOK_MIN_CONFIDENCE
 #   2. severity in AUTO_PLAYBOOK_MIN_SEVERITIES
-# Alerts below this threshold are created but held for analyst review,
-# with playbook_gated=True flag set on the Alert.
+#   3. For the 7 CIC families, class must also be in AUTO_CONTAIN_CLASSES
+# Alerts below these gates are created and held for analyst review
+# (playbook_gated=True). Legacy labels preserve their prior behaviour.
 AUTO_PLAYBOOK_MIN_CONFIDENCE = 0.85
 AUTO_PLAYBOOK_MIN_SEVERITIES = {"HIGH", "CRITICAL"}
+CIC7_ATTACK_FAMILIES = frozenset({
+    "BENIGN",
+    "DOS_DDOS",
+    "PORTSCAN",
+    "BRUTEFORCE",
+    "WEBATTACK",
+    "BOT",
+    "INFILTRATION",
+})
+DEFAULT_AUTO_CONTAIN_CLASSES = ("DOS_DDOS", "BRUTEFORCE")
+
+
+def _get_auto_contain_classes() -> set[str]:
+    """Return the configured allowlist of CIC-7 families permitted for auto-containment."""
+    try:
+        from django.conf import settings as django_settings
+        if django_settings.configured and hasattr(django_settings, "AUTO_CONTAIN_CLASSES"):
+            val = getattr(django_settings, "AUTO_CONTAIN_CLASSES")
+            if isinstance(val, str):
+                return {c.strip().upper() for c in val.split(",") if c.strip()}
+            return {str(c).strip().upper() for c in (val or []) if str(c).strip()}
+    except Exception:
+        pass
+    env_val = os.environ.get("AUTO_CONTAIN_CLASSES")
+    if env_val is not None:
+        return {c.strip().upper() for c in env_val.split(",") if c.strip()}
+    return set(DEFAULT_AUTO_CONTAIN_CLASSES)
 
 
 @shared_task(bind=True, max_retries=2, default_retry_delay=5)
@@ -55,9 +84,6 @@ def classify_network_event(self, event_id: str):
         logger.error(f"NetworkEvent {event_id} not found.")
         return
 
-    if not classifier.is_loaded:
-        classifier.load()
-
     # ── Preserve any Suricata signature metadata separately from ML output ────
     suricata_alert = (
         event.raw_data.get("alert", {})
@@ -71,6 +97,46 @@ def classify_network_event(self, event_id: str):
         if suricata_alert
         else ""
     )
+
+    model_unavailable = False
+    if not classifier.is_loaded:
+        try:
+            classifier.load()
+        except Exception as exc:
+            logger.critical(f"[ML] Classifier unavailable for event {event_id}: {exc}")
+            model_unavailable = True
+
+    if model_unavailable or not classifier.is_loaded:
+        NetworkEvent.objects.filter(id=event_id).update(
+            ml_classification="UNSCORED",
+            ml_confidence=None,
+            is_threat=bool(suricata_sig),
+        )
+        if suricata_sig:
+            alert = Alert.objects.create(
+                tenant=event.tenant,
+                network_event=event,
+                title=f"[Suricata] {suricata_sig}"[:255],
+                description=(
+                    f"Suricata signature triggered: '{suricata_sig}' ({suricata_sev}). "
+                    "ML model unavailable; marked UNSCORED with auto-containment disabled."
+                ),
+                severity=suricata_sev or "LOW",
+                attack_type=Alert.AttackType.UNSCORED,
+                source_ip=event.source_ip,
+                destination_ip=event.destination_ip,
+                ml_confidence=None,
+                suricata_signature=suricata_sig,
+                suricata_severity=suricata_sev,
+                playbook_gated=True,
+            )
+            _broadcast_alert(alert)
+        return {
+            "prediction": "UNSCORED",
+            "confidence": None,
+            "is_threat": bool(suricata_sig),
+            "model_unavailable": True,
+        }
 
     # ── Feature extraction ────────────────────────────────────────────────────
     features, missing_features = extract_features_with_status(
@@ -450,13 +516,17 @@ def _should_gate_playbook(
       - telemetry is incomplete (features_incomplete=True), OR
       - confidence is None or below AUTO_PLAYBOOK_MIN_CONFIDENCE, OR
       - attack_type is UNSCORED / UNKNOWN / NORMAL / BENIGN, OR
+      - attack_type is one of the 7 CIC families and NOT in AUTO_CONTAIN_CLASSES, OR
       - severity is not in AUTO_PLAYBOOK_MIN_SEVERITIES (HIGH/CRITICAL).
+    Legacy labels (DOS, PROBE, R2L, U2R) preserve their existing behaviour.
     """
     if features_incomplete:
         return True
     if confidence is None:
         return True
     if attack_type in ("UNSCORED", "UNKNOWN", "NORMAL", "BENIGN"):
+        return True
+    if attack_type in CIC7_ATTACK_FAMILIES and attack_type not in _get_auto_contain_classes():
         return True
     return confidence < AUTO_PLAYBOOK_MIN_CONFIDENCE or severity not in AUTO_PLAYBOOK_MIN_SEVERITIES
 
@@ -484,10 +554,15 @@ def _broadcast_alert(alert) -> None:
 def _auto_trigger_playbooks(alert) -> None:
     """Auto-execute any playbooks configured for this severity level."""
     event = getattr(alert, "network_event", None)
+    disallowed_cic7 = (
+        alert.attack_type in CIC7_ATTACK_FAMILIES
+        and alert.attack_type not in _get_auto_contain_classes()
+    )
     if (
         alert.playbook_gated
         or alert.ml_confidence is None
         or alert.attack_type in ("UNSCORED", "UNKNOWN", "NORMAL", "BENIGN")
+        or disallowed_cic7
         or (event is not None and getattr(event, "features_incomplete", False))
     ):
         logger.info(

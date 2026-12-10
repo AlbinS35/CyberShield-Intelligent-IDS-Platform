@@ -101,13 +101,18 @@ ATTACK_CLASSES = {
 }
 
 
+class ModelArtifactError(RuntimeError):
+    """Raised when an ML manifest, model, or scaler artifact is missing or fails SHA-256 verification."""
+
+
 class IntrusionClassifier:
     """
     Singleton wrapper around the trained Random Forest model(s).
 
     Load priority:
-      1. CIC-IDS2017 model (preferred — modern dataset)
-      2. NSL-KDD model (fallback — baseline benchmark)
+      1. Manifest specified by MODEL_MANIFEST (default: suricata16_manifest.json),
+         with mandatory SHA-256 verification before unpickling.
+      2. Legacy CIC-IDS2017 / NSL-KDD models ONLY when MODEL_ALLOW_FALLBACK=true.
 
     SHAP explanations are computed on-demand and returned as a ranked list.
     """
@@ -146,47 +151,117 @@ class IntrusionClassifier:
             pass
         return DEFAULT_MODEL_MANIFEST
 
+    @staticmethod
+    def _allow_fallback() -> bool:
+        env_val = os.environ.get("MODEL_ALLOW_FALLBACK")
+        if env_val is not None and env_val.strip() != "":
+            return env_val.strip().lower() in {"1", "true", "yes", "on"}
+        try:
+            from django.conf import settings as django_settings
+            if django_settings.configured:
+                return bool(getattr(django_settings, "MODEL_ALLOW_FALLBACK", False))
+        except Exception:
+            pass
+        return False
+
+    @staticmethod
+    def _compute_sha256(path: Path) -> str:
+        import hashlib
+
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                digest.update(chunk)
+        return digest.hexdigest().lower()
+
+    @classmethod
+    def _verify_artifact(cls, path: Path, expected_sha256: Optional[str], artifact_kind: str) -> None:
+        if not path.exists():
+            raise ModelArtifactError(f"[ML] Missing {artifact_kind} artifact: {path}")
+        if not expected_sha256 or not str(expected_sha256).strip():
+            raise ModelArtifactError(
+                f"[ML] Missing SHA-256 digest for {artifact_kind} '{path.name}' in manifest."
+            )
+        actual = cls._compute_sha256(path)
+        expected = str(expected_sha256).strip().lower()
+        if actual != expected:
+            raise ModelArtifactError(
+                f"[ML] SHA-256 mismatch for {artifact_kind} '{path.name}': "
+                f"expected {expected}, got {actual}"
+            )
+
+    def _reset_loaded_state(self) -> None:
+        self._model = None
+        self._scaler = None
+        self._explainer = None
+        self._manifest_spec = None
+
     def load(self, manifest_name: Optional[str] = None) -> bool:
         """
         Load model and scaler from MODEL_MANIFEST (default: suricata16_manifest.json).
-        Falls back to legacy CIC-20 or NSL-KDD models if manifest is absent.
+        Verifies SHA-256 before calling joblib.load(). Raises ModelArtifactError
+        and logs CRITICAL on missing or tampered artifacts unless MODEL_ALLOW_FALLBACK=true.
         """
         import json
         import joblib
 
+        self._reset_loaded_state()
         spec = (manifest_name or self._desired_manifest_spec()).strip()
         manifest_path = Path(spec)
         if not manifest_path.is_absolute():
             manifest_path = MODEL_DIR / manifest_path
 
-        if manifest_path.exists():
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                model_path = MODEL_DIR / manifest["model_file"]
-                scaler_file = manifest.get("scaler_file")
-                scaler_path = (MODEL_DIR / scaler_file) if scaler_file else None
-                if model_path.exists():
-                    self._model = joblib.load(model_path)
-                    if hasattr(self._model, "n_jobs"):
-                        self._model.n_jobs = 1  # single-thread avoids per-row joblib pool overhead
-                    self._scaler = joblib.load(scaler_path) if (scaler_path and scaler_path.exists()) else None
-                    self._feature_cols = list(manifest["features"])
-                    self._class_names = list(manifest["classes"])
-                    self._benign_class = str(manifest.get("benign_class", self._class_names[0]))
-                    self._taxonomy = str(manifest.get("taxonomy", "cic7"))
-                    self._dataset_src = str(manifest.get("dataset", "CIC-IDS2017"))
-                    self._model_version = str(manifest.get("version", "v3.0"))
-                    self._manifest_spec = spec
-                    self._explainer = None
-                    logger.info(
-                        f"[ML] Manifest '{manifest_path.name}' loaded ({len(self._feature_cols)} features, "
-                        f"version={self._model_version})"
-                    )
-                    return True
-            except Exception as exc:
-                logger.warning(f"[ML] Manifest '{manifest_path}' load failed ({exc}), trying legacy fallback")
+        try:
+            if not manifest_path.exists():
+                raise ModelArtifactError(f"[ML] Model manifest not found: {manifest_path}")
 
-        # Fallback 1: Legacy CIC-IDS2017 20-feature model
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            model_file = manifest.get("model_file")
+            if not model_file:
+                raise ModelArtifactError(
+                    f"[ML] Manifest '{manifest_path.name}' missing 'model_file' entry."
+                )
+            model_path = MODEL_DIR / model_file
+            self._verify_artifact(model_path, manifest.get("model_sha256"), "model")
+
+            scaler_file = manifest.get("scaler_file")
+            scaler_path = (MODEL_DIR / scaler_file) if scaler_file else None
+            if scaler_path is not None:
+                self._verify_artifact(scaler_path, manifest.get("scaler_sha256"), "scaler")
+
+            # Safe to unpickle now that SHA-256 hashes matched
+            self._model = joblib.load(model_path)
+            if hasattr(self._model, "n_jobs"):
+                self._model.n_jobs = 1  # single-thread avoids per-row joblib pool overhead
+            self._scaler = joblib.load(scaler_path) if scaler_path is not None else None
+            self._feature_cols = list(manifest["features"])
+            self._class_names = list(manifest["classes"])
+            self._benign_class = str(manifest.get("benign_class", self._class_names[0]))
+            self._taxonomy = str(manifest.get("taxonomy", "cic7"))
+            self._dataset_src = str(manifest.get("dataset", "CIC-IDS2017"))
+            self._model_version = str(manifest.get("version", "v3.0"))
+            self._manifest_spec = spec
+            self._explainer = None
+            logger.info(
+                f"[ML] Manifest '{manifest_path.name}' loaded ({len(self._feature_cols)} features, "
+                f"version={self._model_version})"
+            )
+            return True
+        except ModelArtifactError as exc:
+            self._reset_loaded_state()
+            logger.critical(str(exc))
+            if not self._allow_fallback():
+                raise
+            logger.warning("[ML] MODEL_ALLOW_FALLBACK=true — attempting legacy model fallback.")
+        except Exception as exc:
+            self._reset_loaded_state()
+            msg = f"[ML] Manifest '{manifest_path}' load failed: {exc}"
+            logger.critical(msg)
+            if not self._allow_fallback():
+                raise ModelArtifactError(msg) from exc
+            logger.warning("[ML] MODEL_ALLOW_FALLBACK=true — attempting legacy model fallback.")
+
+        # Explicit opt-in Fallback 1: Legacy CIC-IDS2017 20-feature model
         if CIC_MODEL_PATH.exists():
             try:
                 self._model  = joblib.load(CIC_MODEL_PATH)
@@ -206,7 +281,7 @@ class IntrusionClassifier:
             except Exception as exc:
                 logger.warning(f"[ML] CIC model load failed ({exc}), falling back to NSL-KDD")
 
-        # Fallback 2: NSL-KDD
+        # Explicit opt-in Fallback 2: NSL-KDD
         if NSL_MODEL_PATH.exists():
             try:
                 self._model  = joblib.load(NSL_MODEL_PATH)
@@ -227,10 +302,7 @@ class IntrusionClassifier:
                 logger.error(f"[ML] NSL-KDD model load failed: {exc}")
                 return False
 
-        logger.warning(
-            f"[ML] No model found in {MODEL_DIR}. "
-            "Run: python ml_pipeline/train.py"
-        )
+        logger.critical(f"[ML] No model available in {MODEL_DIR}.")
         return False
 
     @property

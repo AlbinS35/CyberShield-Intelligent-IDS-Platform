@@ -5,7 +5,9 @@
   "training_date": "2026-07-01",
   "n_estimators": 200,
   "model_file": "cic_rf_model.pkl",
+  "model_sha256": "ac0b005d3fe03e38fb0a95fcf497c9168719c959f5bf911056e390c412ebb16f",
   "scaler_file": "cic_scaler.pkl",
+  "scaler_sha256": "f27cc7f7d2238ac6a872f149db65f70df9e751add2dc4fcc9370e24cd46ac914",
   "benign_class": "NORMAL",
   "classes": [
     "NORMAL",

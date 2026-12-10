@@ -907,10 +907,134 @@ class Suricata16WiringTest(TestCase):
             self.assertTrue(_should_gate_playbook(sev_high, 0.84, atk_cls))
 
         self.assertFalse(_should_gate_playbook(_confidence_to_severity("DOS_DDOS", 0.90), 0.90, "DOS_DDOS"))
-        self.assertFalse(_should_gate_playbook(_confidence_to_severity("WEBATTACK", 0.90), 0.90, "WEBATTACK"))
+        self.assertFalse(_should_gate_playbook(_confidence_to_severity("BRUTEFORCE", 0.90), 0.90, "BRUTEFORCE"))
+        # Non-allowlisted CIC-7 families must be gated under default AUTO_CONTAIN_CLASSES
+        self.assertTrue(_should_gate_playbook(_confidence_to_severity("WEBATTACK", 0.90), 0.90, "WEBATTACK"))
+        self.assertTrue(_should_gate_playbook("HIGH", 0.95, "PORTSCAN"))
+        # Legacy labels preserve prior HIGH/CRITICAL + >=0.85 behavior
+        self.assertFalse(_should_gate_playbook("HIGH", 0.90, "PROBE"))
 
         with override_settings(MODEL_MANIFEST="cic20_manifest.json"):
             classifier.load()
             self.assertEqual(len(classifier.required_feature_columns), 20)
         classifier.load()
         self.assertEqual(len(classifier.required_feature_columns), 16)
+
+    def test_missing_artifact_and_bad_sha256_fail_loudly_without_fallback(self):
+        import json
+        from pathlib import Path
+        from django.test import override_settings
+        from detection.core_ml.inference import MODEL_DIR, ModelArtifactError, classifier
+        from detection.tasks import classify_network_event
+
+        self.addCleanup(classifier.load)
+
+        bad_manifest = Path(MODEL_DIR) / "_test_bad_manifest.json"
+        missing_model_manifest = {
+            "version": "v-test",
+            "dataset": "CIC-IDS2017",
+            "taxonomy": "cic7",
+            "model_file": "_nonexistent_model.pkl",
+            "model_sha256": "0" * 64,
+            "classes": ["BENIGN", "DOS_DDOS"],
+            "features": ["flow_duration"],
+        }
+        bad_manifest.write_text(json.dumps(missing_model_manifest), encoding="utf-8")
+        self.addCleanup(lambda: bad_manifest.unlink(missing_ok=True))
+
+        with override_settings(MODEL_MANIFEST=bad_manifest.name, MODEL_ALLOW_FALLBACK=False):
+            with self.assertLogs("cybershield.ml", level="CRITICAL"):
+                with self.assertRaises(ModelArtifactError) as ctx:
+                    classifier.load()
+            self.assertIn("Missing model artifact", str(ctx.exception))
+            self.assertFalse(classifier.is_loaded)
+
+            ev = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.70",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data={"proto": "TCP", "flow": {"duration": 1.0}},
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            res = classify_network_event(str(ev.id))
+            ev.refresh_from_db()
+            self.assertEqual(res["prediction"], "UNSCORED")
+            self.assertEqual(ev.ml_classification, "UNSCORED")
+            self.assertIsNone(ev.ml_confidence)
+
+        # Wrong SHA-256 hash raises ModelArtifactError before unpickling
+        dummy_pkl = Path(MODEL_DIR) / "_test_dummy_model.pkl"
+        dummy_pkl.write_bytes(b"not-a-valid-pickle-if-loaded")
+        self.addCleanup(lambda: dummy_pkl.unlink(missing_ok=True))
+
+        wrong_hash_manifest = dict(missing_model_manifest)
+        wrong_hash_manifest["model_file"] = dummy_pkl.name
+        bad_manifest.write_text(json.dumps(wrong_hash_manifest), encoding="utf-8")
+
+        with override_settings(MODEL_MANIFEST=bad_manifest.name, MODEL_ALLOW_FALLBACK=False):
+            with self.assertLogs("cybershield.ml", level="CRITICAL"):
+                with self.assertRaises(ModelArtifactError) as ctx2:
+                    classifier.load()
+            self.assertIn("SHA-256 mismatch", str(ctx2.exception))
+            self.assertFalse(classifier.is_loaded)
+
+    def test_auto_contain_classes_allowlist_gates_portscan_and_allows_dos_ddos(self):
+        from unittest.mock import patch
+        from detection.core_ml.inference import classifier
+        from detection.models import Playbook, PlaybookExecution
+        from detection.tasks import classify_network_event
+
+        classifier.load()
+        Playbook.objects.create(
+            tenant=self.tenant,
+            name="Auto Block HIGH",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity=Alert.Severity.HIGH,
+            commands=["echo DROP {ip}"],
+            is_active=True,
+        )
+        suricata_flow = {
+            "proto": "TCP",
+            "flow": {
+                "duration": 1.25,
+                "pkts_toserver": 10,
+                "pkts_toclient": 8,
+                "bytes_toserver": 1200,
+                "bytes_toclient": 3200,
+            },
+            "tcp": {"fin": False, "syn": True, "rst": False, "psh": True, "ack": True, "urg": False},
+        }
+
+        ev_scan = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.81",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=suricata_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+        with patch.object(classifier, "predict", return_value=("PORTSCAN", 0.95)):
+            classify_network_event(str(ev_scan.id))
+        alert_scan = Alert.objects.get(network_event=ev_scan)
+        self.assertEqual(alert_scan.severity, Alert.Severity.HIGH)
+        self.assertTrue(alert_scan.playbook_gated)
+        self.assertEqual(PlaybookExecution.objects.filter(alert=alert_scan).count(), 0)
+
+        ev_dos = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.82",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=suricata_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+        with patch.object(classifier, "predict", return_value=("DOS_DDOS", 0.90)):
+            classify_network_event(str(ev_dos.id))
+        alert_dos = Alert.objects.get(network_event=ev_dos)
+        self.assertEqual(alert_dos.severity, Alert.Severity.HIGH)
+        self.assertFalse(alert_dos.playbook_gated)
+        self.assertEqual(PlaybookExecution.objects.filter(alert=alert_dos).count(), 1)

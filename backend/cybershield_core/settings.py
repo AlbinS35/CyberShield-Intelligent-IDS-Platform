@@ -388,3 +388,17 @@ USE_TZ = True
 EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 DEFAULT_FROM_EMAIL = 'noreply@cybershield.demo'
 
+# ─── ML Model Manifest & Auto-Containment Allowlist ───────────────────────────
+MODEL_MANIFEST = config("MODEL_MANIFEST", default="suricata16_manifest.json").strip()
+MODEL_ALLOW_FALLBACK = _parse_bool_env(
+    config("MODEL_ALLOW_FALLBACK", default="False"), default=False
+)
+_raw_auto_contain_classes = config(
+    "AUTO_CONTAIN_CLASSES", default="DOS_DDOS,BRUTEFORCE"
+)
+AUTO_CONTAIN_CLASSES = [
+    c.strip().upper()
+    for c in _raw_auto_contain_classes.split(",")
+    if c.strip()
+]
+

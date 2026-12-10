@@ -5,7 +5,9 @@
   "training_date": "2026-12-10",
   "n_estimators": 50,
   "model_file": "suricata16_rf_model.pkl",
+  "model_sha256": "a3ccefa61c96c57d60b49becb8fb70bb3bd7d701a0965331b9ef1708bcd42b17",
   "scaler_file": "suricata16_scaler.pkl",
+  "scaler_sha256": "fc967c4857ac97512d7b7bf37018f1ea0d863c05ba4413f0551800095eb8844e",
   "benign_class": "BENIGN",
   "classes": [
     "BENIGN",
