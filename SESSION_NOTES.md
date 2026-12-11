@@ -24,7 +24,7 @@ sudo su
 
 # 2. Export variables directly into root memory
 export CYBERSHIELD_API_URL="https://cybershield-backend-15ro.onrender.com"
-export SURICATA_API_TOKEN="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0b2tlbl90eXBlIjoiYWNjZXNzIiwiZXhwIjoxNzkzMjU5MTc1LCJpYXQiOjE3OTMyNTU1NzUsImp0aSI6Ijk4MTZjNDhjYTZlZDQwMGRhYzQ1NGRkNzljYTIxMWFhIiwidXNlcl9pZCI6IjAwNWRkNzRkLTlkYjUtNDU5NC1hNWUwLTc5MWM1ODRkNjA1NCIsInJvbGUiOiJTWVNfQURNSU4iLCJ0ZW5hbnRfaWQiOiI3NWNhMWFlOC1iZDljLTQzZDEtYTAxNi03YjhkODA0N2UwNzMiLCJ0ZW5hbnRfbmFtZSI6IkN5YmVyU2hpZWxkIERlbW8gQmFuayIsImZ1bGxfbmFtZSI6IkRlbW8gQWRtaW4ifQ.r6BvU0c5GaSr9F9qd9LcaTlL82l3hYP33obu9FIWaOo"
+export SURICATA_API_TOKEN="<set via environment variable>"
 export DEFAULT_TENANT_ID="75ca1ae8-bd9c-43d1-a016-7b8d8047e073"
 
 # 3. Start the watcher (Leave this terminal open and running)

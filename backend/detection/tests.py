@@ -1188,3 +1188,28 @@ class Suricata16WiringTest(TestCase):
             self.assertEqual(r2.status_code, 200)
             self.assertEqual(r2.data["explanation"], r1.data["explanation"])
             self.assertEqual(ensure_shap_explanation(log), r1.data["explanation"])
+
+    def test_app_starts_when_shap_warmup_off_and_supports_warmup_opt_in(self):
+        import os
+        from unittest.mock import patch
+        from django.test import Client
+        from cybershield_core.asgi import application
+        from detection.core_ml.inference import classifier
+
+        self.assertIsNotNone(application)
+        orig_exp = classifier._explainer
+        try:
+            classifier._explainer = None
+            with patch.dict(os.environ, {"SHAP_WARMUP": "false"}):
+                self.assertFalse(classifier.maybe_start_shap_warmup())
+                self.assertIsNone(classifier._explainer)
+
+            resp = Client().get("/api/health/")
+            self.assertEqual(resp.status_code, 200)
+
+            with patch.dict(os.environ, {"SHAP_WARMUP": "true"}):
+                with patch("detection.core_ml.inference.threading.Thread") as mock_thread:
+                    self.assertTrue(classifier.maybe_start_shap_warmup())
+                    mock_thread.return_value.start.assert_called_once()
+        finally:
+            classifier._explainer = orig_exp

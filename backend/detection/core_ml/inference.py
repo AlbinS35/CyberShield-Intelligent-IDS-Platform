@@ -6,6 +6,7 @@ SHAP explanations are computed asynchronously and stored in MLInferenceLog.
 """
 
 import os
+import threading
 import time
 import logging
 import numpy as np
@@ -132,6 +133,7 @@ class IntrusionClassifier:
             cls._instance._dataset_src  = "NSL-KDD"
             cls._instance._model_version = "v1.0"
             cls._instance._manifest_spec = None
+            cls._instance._explainer_lock = threading.Lock()
         return cls._instance
 
     # ── Loading ───────────────────────────────────────────────────────────────
@@ -415,6 +417,45 @@ class IntrusionClassifier:
 
     # ── SHAP Explainability ───────────────────────────────────────────────────
 
+    def warmup_shap(self) -> bool:
+        """Optionally pre-import shap and build TreeExplainer in a background thread."""
+        try:
+            import shap
+
+            with self._explainer_lock:
+                if not self.is_loaded:
+                    self.load()
+                if not self.is_loaded:
+                    return False
+                if self._explainer is None:
+                    self._explainer = shap.TreeExplainer(
+                        self._model,
+                        feature_perturbation="tree_path_dependent",
+                    )
+                    logger.info(
+                        f"[ML] SHAP warmup complete for {self._dataset_src} model"
+                    )
+            return True
+        except Exception as exc:
+            logger.warning(f"[ML] SHAP warmup skipped: {exc}")
+            return False
+
+    def maybe_start_shap_warmup(self) -> bool:
+        """Start background SHAP warmup thread only when SHAP_WARMUP env is truthy (default false)."""
+        raw = os.environ.get("SHAP_WARMUP", "")
+        if not raw.strip():
+            try:
+                from django.conf import settings as django_settings
+                if django_settings.configured:
+                    raw = str(getattr(django_settings, "SHAP_WARMUP", "") or "")
+            except Exception:
+                raw = ""
+        if str(raw).strip().lower() not in {"1", "true", "yes", "on"}:
+            return False
+        t = threading.Thread(target=self.warmup_shap, name="cybershield-shap-warmup", daemon=True)
+        t.start()
+        return True
+
     def explain(self, features: Dict[str, Any], top_n: int = 10) -> List[Dict]:
         """
         Compute SHAP feature contributions for a single prediction.
@@ -434,12 +475,13 @@ class IntrusionClassifier:
             import shap
 
             # Build SHAP explainer once; cache per process
-            if self._explainer is None:
-                self._explainer = shap.TreeExplainer(
-                    self._model,
-                    feature_perturbation="tree_path_dependent",
-                )
-                logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")
+            with self._explainer_lock:
+                if self._explainer is None:
+                    self._explainer = shap.TreeExplainer(
+                        self._model,
+                        feature_perturbation="tree_path_dependent",
+                    )
+                    logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")
 
             normalized = self._normalize_feature_keys(features)
             vector = self._build_feature_vector(normalized)
@@ -533,6 +575,7 @@ class IntrusionClassifier:
 
 # Global singleton
 classifier = IntrusionClassifier()
+classifier.maybe_start_shap_warmup()
 
 # Convenience aliases (used in feature extraction)
 FEATURE_COLUMNS = NSL_FEATURE_COLUMNS
