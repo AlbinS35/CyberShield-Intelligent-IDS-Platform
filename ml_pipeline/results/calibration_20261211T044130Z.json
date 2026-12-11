@@ -1,0 +1,1992 @@
+{
+  "run_id": "calibration_20261211T044130Z",
+  "data_dir": "ml_pipeline\\data\\MachineLearningCVE\\TrafficLabelling",
+  "feature_set": "suricata16",
+  "seed": 42,
+  "smote_impl": "sklearn_knn_smote",
+  "train_fit_seconds": 24.6,
+  "split_info": {
+    "rows_fit": 1104089,
+    "rows_cal": 349918,
+    "rows_test": 346706,
+    "removed_cross_dups": {
+      "fit_cal": 28679,
+      "fit_test": 29664,
+      "cal_test": 4086
+    },
+    "overlap_verified": {
+      "fit_cal": 0,
+      "fit_test": 0,
+      "cal_test": 0
+    },
+    "day_stats": [
+      {
+        "file": "Friday-WorkingHours-Afternoon-DDos.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-07 15:30:00",
+        "ts_max": "2017-07-07 17:02:00",
+        "rows_before_clean": 225745,
+        "unmapped_dropped": 0,
+        "inf_values_found": 64,
+        "inf_nan_rows_dropped": 34,
+        "intra_day_dups_dropped": 16194,
+        "rows_after_intra_dedupe": 209517,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            7,
+            8
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            9
+          ],
+          "train_rows": 166913,
+          "test_rows": 41704
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            0,
+            3
+          ],
+          "train_chunk_indices": [
+            1,
+            2,
+            4,
+            5,
+            6,
+            7
+          ],
+          "train_rows": 124585,
+          "test_rows": 41628
+        }
+      },
+      {
+        "file": "Friday-WorkingHours-Afternoon-PortScan.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-07 13:00:00",
+        "ts_max": "2017-07-07 15:29:00",
+        "rows_before_clean": 286467,
+        "unmapped_dropped": 0,
+        "inf_values_found": 727,
+        "inf_nan_rows_dropped": 371,
+        "intra_day_dups_dropped": 187075,
+        "rows_after_intra_dedupe": 99021,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            3,
+            4
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          "train_rows": 78517,
+          "test_rows": 19604
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            0,
+            4
+          ],
+          "train_chunk_indices": [
+            1,
+            2,
+            3,
+            5,
+            6,
+            7
+          ],
+          "train_rows": 58288,
+          "test_rows": 19529
+        }
+      },
+      {
+        "file": "Friday-WorkingHours-Morning.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-07 08:59:00",
+        "ts_max": "2017-07-07 12:59:00",
+        "rows_before_clean": 191033,
+        "unmapped_dropped": 0,
+        "inf_values_found": 216,
+        "inf_nan_rows_dropped": 122,
+        "intra_day_dups_dropped": 45360,
+        "rows_after_intra_dedupe": 145551,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            0,
+            9
+          ],
+          "train_chunk_indices": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "train_rows": 115640,
+          "test_rows": 29011
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            1,
+            4
+          ],
+          "train_chunk_indices": [
+            0,
+            2,
+            3,
+            5,
+            6,
+            7
+          ],
+          "train_rows": 86230,
+          "test_rows": 28710
+        }
+      },
+      {
+        "file": "Monday-WorkingHours.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-03 08:55:58",
+        "ts_max": "2017-07-03 17:01:34",
+        "rows_before_clean": 529918,
+        "unmapped_dropped": 0,
+        "inf_values_found": 810,
+        "inf_nan_rows_dropped": 437,
+        "intra_day_dups_dropped": 158060,
+        "rows_after_intra_dedupe": 371421,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            1,
+            9
+          ],
+          "train_chunk_indices": [
+            0,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "train_rows": 296436,
+          "test_rows": 74085
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            1,
+            3
+          ],
+          "train_chunk_indices": [
+            0,
+            2,
+            4,
+            5,
+            6,
+            7
+          ],
+          "train_rows": 221826,
+          "test_rows": 73910
+        }
+      },
+      {
+        "file": "Thursday-WorkingHours-Afternoon-Infilteration.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-06 13:00:00",
+        "ts_max": "2017-07-06 17:04:00",
+        "rows_before_clean": 288602,
+        "unmapped_dropped": 0,
+        "inf_values_found": 396,
+        "inf_nan_rows_dropped": 207,
+        "intra_day_dups_dropped": 122755,
+        "rows_after_intra_dedupe": 165640,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            1,
+            5
+          ],
+          "train_chunk_indices": [
+            0,
+            2,
+            3,
+            4,
+            6,
+            7,
+            8,
+            9
+          ],
+          "train_rows": 131812,
+          "test_rows": 32928
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            3,
+            5
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            4,
+            6,
+            7
+          ],
+          "train_rows": 98358,
+          "test_rows": 32754
+        }
+      },
+      {
+        "file": "Thursday-WorkingHours-Morning-WebAttacks.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-06 08:59:00",
+        "ts_max": "2017-07-06 12:59:00",
+        "rows_before_clean": 458968,
+        "unmapped_dropped": 0,
+        "inf_values_found": 250,
+        "inf_nan_rows_dropped": 288737,
+        "intra_day_dups_dropped": 41074,
+        "rows_after_intra_dedupe": 129157,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            1,
+            7
+          ],
+          "train_chunk_indices": [
+            0,
+            2,
+            3,
+            4,
+            5,
+            6,
+            8,
+            9
+          ],
+          "train_rows": 102625,
+          "test_rows": 25632
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            3,
+            7
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            6
+          ],
+          "train_rows": 76468,
+          "test_rows": 25457
+        }
+      },
+      {
+        "file": "Tuesday-WorkingHours.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-04 08:53:00",
+        "ts_max": "2017-07-04 17:00:00",
+        "rows_before_clean": 445909,
+        "unmapped_dropped": 0,
+        "inf_values_found": 327,
+        "inf_nan_rows_dropped": 264,
+        "intra_day_dups_dropped": 130816,
+        "rows_after_intra_dedupe": 314829,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            3,
+            6
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            4,
+            5,
+            7,
+            8,
+            9
+          ],
+          "train_rows": 251163,
+          "test_rows": 62766
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            2,
+            7
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            3,
+            4,
+            5,
+            6
+          ],
+          "train_rows": 187871,
+          "test_rows": 62592
+        }
+      },
+      {
+        "file": "Wednesday-workingHours.pcap_ISCX.csv",
+        "has_traffic_labelling_cols": true,
+        "ts_min": "2017-07-05 08:42:00",
+        "ts_max": "2017-07-05 17:10:00",
+        "rows_before_clean": 692703,
+        "unmapped_dropped": 0,
+        "inf_values_found": 1586,
+        "inf_nan_rows_dropped": 1297,
+        "intra_day_dups_dropped": 188651,
+        "rows_after_intra_dedupe": 502755,
+        "test_meta": {
+          "k_chunks": 10,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 900,
+          "test_chunk_indices": [
+            5,
+            9
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            6,
+            7,
+            8
+          ],
+          "train_rows": 401503,
+          "test_rows": 100352
+        },
+        "cal_meta": {
+          "k_chunks": 8,
+          "gap_rows_per_boundary": 100,
+          "gap_rows_dropped": 700,
+          "test_chunk_indices": [
+            4,
+            7
+          ],
+          "train_chunk_indices": [
+            0,
+            1,
+            2,
+            3,
+            5,
+            6
+          ],
+          "train_rows": 300627,
+          "test_rows": 100176
+        }
+      }
+    ]
+  },
+  "class_counts": {
+    "BENIGN": {
+      "fit": 913474,
+      "cal": 281943,
+      "test": 282077
+    },
+    "DOS_DDOS": {
+      "fit": 183663,
+      "cal": 65259,
+      "test": 62390
+    },
+    "PORTSCAN": {
+      "fit": 977,
+      "cal": 227,
+      "test": 284
+    },
+    "BRUTEFORCE": {
+      "fit": 4187,
+      "cal": 1751,
+      "test": 1253
+    },
+    "WEBATTACK": {
+      "fit": 1118,
+      "cal": 447,
+      "test": 431
+    },
+    "BOT": {
+      "fit": 648,
+      "cal": 279,
+      "test": 260
+    },
+    "INFILTRATION": {
+      "fit": 22,
+      "cal": 12,
+      "test": 11
+    }
+  },
+  "calibration_metrics": {
+    "uncalibrated": {
+      "ece": 0.017732,
+      "brier_score": 0.046781,
+      "reliability_bins": [
+        {
+          "bin": "[0.0, 0.1)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.1, 0.2)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.2, 0.3)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.3, 0.4)",
+          "count": 136,
+          "mean_confidence": 0.369903,
+          "accuracy": 0.029412
+        },
+        {
+          "bin": "[0.4, 0.5)",
+          "count": 272,
+          "mean_confidence": 0.460847,
+          "accuracy": 0.584559
+        },
+        {
+          "bin": "[0.5, 0.6)",
+          "count": 1210,
+          "mean_confidence": 0.549593,
+          "accuracy": 0.667769
+        },
+        {
+          "bin": "[0.6, 0.7)",
+          "count": 1955,
+          "mean_confidence": 0.648131,
+          "accuracy": 0.463939
+        },
+        {
+          "bin": "[0.7, 0.8)",
+          "count": 2191,
+          "mean_confidence": 0.756164,
+          "accuracy": 0.679598
+        },
+        {
+          "bin": "[0.8, 0.9)",
+          "count": 3386,
+          "mean_confidence": 0.854499,
+          "accuracy": 0.723863
+        },
+        {
+          "bin": "[0.9, 1.0]",
+          "count": 337556,
+          "mean_confidence": 0.996939,
+          "accuracy": 0.982261
+        }
+      ]
+    },
+    "isotonic": {
+      "ece": 0.016512,
+      "brier_score": 0.045857,
+      "reliability_bins": [
+        {
+          "bin": "[0.0, 0.1)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.1, 0.2)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.2, 0.3)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.3, 0.4)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.4, 0.5)",
+          "count": 2,
+          "mean_confidence": 0.499791,
+          "accuracy": 0.5
+        },
+        {
+          "bin": "[0.5, 0.6)",
+          "count": 5097,
+          "mean_confidence": 0.547438,
+          "accuracy": 0.61546
+        },
+        {
+          "bin": "[0.6, 0.7)",
+          "count": 2505,
+          "mean_confidence": 0.662852,
+          "accuracy": 0.540519
+        },
+        {
+          "bin": "[0.7, 0.8)",
+          "count": 1726,
+          "mean_confidence": 0.759303,
+          "accuracy": 0.34241
+        },
+        {
+          "bin": "[0.8, 0.9)",
+          "count": 3145,
+          "mean_confidence": 0.844492,
+          "accuracy": 0.759936
+        },
+        {
+          "bin": "[0.9, 1.0]",
+          "count": 334231,
+          "mean_confidence": 0.999438,
+          "accuracy": 0.987212
+        }
+      ]
+    },
+    "sigmoid": {
+      "ece": 0.016477,
+      "brier_score": 0.048681,
+      "reliability_bins": [
+        {
+          "bin": "[0.0, 0.1)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.1, 0.2)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.2, 0.3)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.3, 0.4)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.4, 0.5)",
+          "count": 0,
+          "mean_confidence": null,
+          "accuracy": null
+        },
+        {
+          "bin": "[0.5, 0.6)",
+          "count": 871,
+          "mean_confidence": 0.541523,
+          "accuracy": 0.446613
+        },
+        {
+          "bin": "[0.6, 0.7)",
+          "count": 820,
+          "mean_confidence": 0.657137,
+          "accuracy": 0.545122
+        },
+        {
+          "bin": "[0.7, 0.8)",
+          "count": 4113,
+          "mean_confidence": 0.747989,
+          "accuracy": 0.189643
+        },
+        {
+          "bin": "[0.8, 0.9)",
+          "count": 2060,
+          "mean_confidence": 0.854777,
+          "accuracy": 0.637379
+        },
+        {
+          "bin": "[0.9, 1.0]",
+          "count": 338842,
+          "mean_confidence": 0.992563,
+          "accuracy": 0.984317
+        }
+      ]
+    }
+  },
+  "best_calibration_method": "sigmoid",
+  "gate_analysis": [
+    {
+      "threshold": 0.5,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3189,
+      "benign_wrongly_flagged_per_100k": 1130.54,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 285093,
+          "tp_above_threshold": 278888,
+          "coverage": 0.988695,
+          "precision": 0.978235
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55596,
+          "tp_above_threshold": 55438,
+          "coverage": 0.888572,
+          "precision": 0.997158
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1131,
+          "tp_above_threshold": 256,
+          "coverage": 0.901408,
+          "precision": 0.226348
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1207,
+          "tp_above_threshold": 1188,
+          "coverage": 0.948125,
+          "precision": 0.984258
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3263,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.129329
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 409,
+          "tp_above_threshold": 258,
+          "coverage": 0.992308,
+          "precision": 0.630807
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.55,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3186,
+      "benign_wrongly_flagged_per_100k": 1129.48,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 284862,
+          "tp_above_threshold": 278877,
+          "coverage": 0.988656,
+          "precision": 0.97899
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55368,
+          "tp_above_threshold": 55212,
+          "coverage": 0.88495,
+          "precision": 0.997182
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1057,
+          "tp_above_threshold": 256,
+          "coverage": 0.901408,
+          "precision": 0.242195
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1207,
+          "tp_above_threshold": 1188,
+          "coverage": 0.948125,
+          "precision": 0.984258
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3262,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.129368
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 409,
+          "tp_above_threshold": 258,
+          "coverage": 0.992308,
+          "precision": 0.630807
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.6,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3166,
+      "benign_wrongly_flagged_per_100k": 1122.39,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 284688,
+          "tp_above_threshold": 278865,
+          "coverage": 0.988613,
+          "precision": 0.979546
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55234,
+          "tp_above_threshold": 55081,
+          "coverage": 0.88285,
+          "precision": 0.99723
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1051,
+          "tp_above_threshold": 253,
+          "coverage": 0.890845,
+          "precision": 0.240723
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1205,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.984232
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3245,
+          "tp_above_threshold": 420,
+          "coverage": 0.974478,
+          "precision": 0.12943
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 406,
+          "tp_above_threshold": 257,
+          "coverage": 0.988462,
+          "precision": 0.633005
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.65,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3153,
+      "benign_wrongly_flagged_per_100k": 1117.78,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 284589,
+          "tp_above_threshold": 278857,
+          "coverage": 0.988585,
+          "precision": 0.979859
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55104,
+          "tp_above_threshold": 54961,
+          "coverage": 0.880926,
+          "precision": 0.997405
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 966,
+          "tp_above_threshold": 253,
+          "coverage": 0.890845,
+          "precision": 0.261905
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1203,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.985869
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3244,
+          "tp_above_threshold": 420,
+          "coverage": 0.974478,
+          "precision": 0.12947
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 405,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.632099
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.7,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3118,
+      "benign_wrongly_flagged_per_100k": 1105.37,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 284465,
+          "tp_above_threshold": 278847,
+          "coverage": 0.988549,
+          "precision": 0.980251
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 54788,
+          "tp_above_threshold": 54655,
+          "coverage": 0.876022,
+          "precision": 0.997572
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 931,
+          "tp_above_threshold": 253,
+          "coverage": 0.890845,
+          "precision": 0.271751
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1202,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.986689
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3218,
+          "tp_above_threshold": 418,
+          "coverage": 0.969838,
+          "precision": 0.129894
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 405,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.632099
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.75,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 310,
+      "benign_wrongly_flagged_per_100k": 109.9,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 284217,
+          "tp_above_threshold": 278838,
+          "coverage": 0.988517,
+          "precision": 0.981074
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 54692,
+          "tp_above_threshold": 54565,
+          "coverage": 0.874579,
+          "precision": 0.997678
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 913,
+          "tp_above_threshold": 253,
+          "coverage": 0.890845,
+          "precision": 0.277108
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1200,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.988333
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 44,
+          "tp_above_threshold": 44,
+          "coverage": 0.102088,
+          "precision": 1.0
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 405,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.632099
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.8,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 295,
+      "benign_wrongly_flagged_per_100k": 104.58,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 283963,
+          "tp_above_threshold": 278825,
+          "coverage": 0.988471,
+          "precision": 0.981906
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 54433,
+          "tp_above_threshold": 54316,
+          "coverage": 0.870588,
+          "precision": 0.997851
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 898,
+          "tp_above_threshold": 252,
+          "coverage": 0.887324,
+          "precision": 0.280624
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1197,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.99081
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 405,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.632099
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.85,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 276,
+      "benign_wrongly_flagged_per_100k": 97.85,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 283592,
+          "tp_above_threshold": 278811,
+          "coverage": 0.988422,
+          "precision": 0.983141
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 53923,
+          "tp_above_threshold": 53814,
+          "coverage": 0.862542,
+          "precision": 0.997979
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 892,
+          "tp_above_threshold": 251,
+          "coverage": 0.883803,
+          "precision": 0.28139
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1192,
+          "tp_above_threshold": 1185,
+          "coverage": 0.94573,
+          "precision": 0.994128
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 394,
+          "tp_above_threshold": 251,
+          "coverage": 0.965385,
+          "precision": 0.637056
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 5,
+          "tp_above_threshold": 5,
+          "coverage": 0.454545,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.9,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 258,
+      "benign_wrongly_flagged_per_100k": 91.46,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 283238,
+          "tp_above_threshold": 278798,
+          "coverage": 0.988376,
+          "precision": 0.984324
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 53148,
+          "tp_above_threshold": 53052,
+          "coverage": 0.850329,
+          "precision": 0.998194
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 869,
+          "tp_above_threshold": 238,
+          "coverage": 0.838028,
+          "precision": 0.273878
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1190,
+          "tp_above_threshold": 1185,
+          "coverage": 0.94573,
+          "precision": 0.995798
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 393,
+          "tp_above_threshold": 251,
+          "coverage": 0.965385,
+          "precision": 0.638677
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 4,
+          "tp_above_threshold": 4,
+          "coverage": 0.363636,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.95,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 75,
+      "benign_wrongly_flagged_per_100k": 26.59,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 283013,
+          "tp_above_threshold": 278755,
+          "coverage": 0.988223,
+          "precision": 0.984955
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 51235,
+          "tp_above_threshold": 51173,
+          "coverage": 0.820212,
+          "precision": 0.99879
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 229,
+          "tp_above_threshold": 216,
+          "coverage": 0.760563,
+          "precision": 0.943231
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1181,
+          "tp_above_threshold": 1181,
+          "coverage": 0.942538,
+          "precision": 1.0
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 3,
+          "tp_above_threshold": 3,
+          "coverage": 0.272727,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.99,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 0,
+      "benign_wrongly_flagged_per_100k": 0.0,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 282395,
+          "tp_above_threshold": 278590,
+          "coverage": 0.987638,
+          "precision": 0.986526
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 0,
+          "tp_above_threshold": 0,
+          "coverage": 0.0,
+          "precision": null
+        }
+      }
+    }
+  ],
+  "uncalibrated_gate_analysis": [
+    {
+      "threshold": 0.5,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3319,
+      "benign_wrongly_flagged_per_100k": 1176.63,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 282914,
+          "tp_above_threshold": 278713,
+          "coverage": 0.988074,
+          "precision": 0.985151
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 56570,
+          "tp_above_threshold": 56357,
+          "coverage": 0.903302,
+          "precision": 0.996235
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1835,
+          "tp_above_threshold": 258,
+          "coverage": 0.908451,
+          "precision": 0.140599
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1238,
+          "tp_above_threshold": 1203,
+          "coverage": 0.960096,
+          "precision": 0.971729
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3309,
+          "tp_above_threshold": 425,
+          "coverage": 0.986079,
+          "precision": 0.128438
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 425,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.611765
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.55,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3280,
+      "benign_wrongly_flagged_per_100k": 1162.8,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 282683,
+          "tp_above_threshold": 278662,
+          "coverage": 0.987893,
+          "precision": 0.985776
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 56233,
+          "tp_above_threshold": 56038,
+          "coverage": 0.898189,
+          "precision": 0.996532
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1812,
+          "tp_above_threshold": 258,
+          "coverage": 0.908451,
+          "precision": 0.142384
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1226,
+          "tp_above_threshold": 1200,
+          "coverage": 0.957702,
+          "precision": 0.978793
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3300,
+          "tp_above_threshold": 423,
+          "coverage": 0.981439,
+          "precision": 0.128182
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 420,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.619048
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.6,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3256,
+      "benign_wrongly_flagged_per_100k": 1154.29,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 282490,
+          "tp_above_threshold": 278601,
+          "coverage": 0.987677,
+          "precision": 0.986233
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55856,
+          "tp_above_threshold": 55679,
+          "coverage": 0.892435,
+          "precision": 0.996831
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1808,
+          "tp_above_threshold": 257,
+          "coverage": 0.90493,
+          "precision": 0.142146
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1221,
+          "tp_above_threshold": 1196,
+          "coverage": 0.954509,
+          "precision": 0.979525
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3294,
+          "tp_above_threshold": 423,
+          "coverage": 0.981439,
+          "precision": 0.128415
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 420,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.619048
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.65,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3232,
+      "benign_wrongly_flagged_per_100k": 1145.79,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 282063,
+          "tp_above_threshold": 278446,
+          "coverage": 0.987128,
+          "precision": 0.987177
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55570,
+          "tp_above_threshold": 55407,
+          "coverage": 0.888075,
+          "precision": 0.997067
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1347,
+          "tp_above_threshold": 257,
+          "coverage": 0.90493,
+          "precision": 0.190794
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1214,
+          "tp_above_threshold": 1192,
+          "coverage": 0.951317,
+          "precision": 0.981878
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3289,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.128306
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 417,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.623501
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.7,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3217,
+      "benign_wrongly_flagged_per_100k": 1140.47,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 281719,
+          "tp_above_threshold": 278316,
+          "coverage": 0.986667,
+          "precision": 0.987921
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 55214,
+          "tp_above_threshold": 55059,
+          "coverage": 0.882497,
+          "precision": 0.997193
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1283,
+          "tp_above_threshold": 256,
+          "coverage": 0.901408,
+          "precision": 0.199532
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1208,
+          "tp_above_threshold": 1188,
+          "coverage": 0.948125,
+          "precision": 0.983444
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3287,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.128385
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 415,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.626506
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.75,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3189,
+      "benign_wrongly_flagged_per_100k": 1130.54,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 281347,
+          "tp_above_threshold": 278147,
+          "coverage": 0.986068,
+          "precision": 0.988626
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 54851,
+          "tp_above_threshold": 54709,
+          "coverage": 0.876887,
+          "precision": 0.997411
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 1250,
+          "tp_above_threshold": 256,
+          "coverage": 0.901408,
+          "precision": 0.2048
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1207,
+          "tp_above_threshold": 1188,
+          "coverage": 0.948125,
+          "precision": 0.984258
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3278,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.128737
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 414,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.628019
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 7,
+          "tp_above_threshold": 7,
+          "coverage": 0.636364,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.8,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3166,
+      "benign_wrongly_flagged_per_100k": 1122.39,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 280770,
+          "tp_above_threshold": 277717,
+          "coverage": 0.984543,
+          "precision": 0.989126
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 54299,
+          "tp_above_threshold": 54172,
+          "coverage": 0.86828,
+          "precision": 0.997661
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 977,
+          "tp_above_threshold": 256,
+          "coverage": 0.901408,
+          "precision": 0.262027
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1202,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.986689
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3274,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.128894
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 414,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.628019
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.85,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3142,
+      "benign_wrongly_flagged_per_100k": 1113.88,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 280007,
+          "tp_above_threshold": 277260,
+          "coverage": 0.982923,
+          "precision": 0.99019
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 53690,
+          "tp_above_threshold": 53578,
+          "coverage": 0.858759,
+          "precision": 0.997914
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 896,
+          "tp_above_threshold": 252,
+          "coverage": 0.887324,
+          "precision": 0.28125
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1197,
+          "tp_above_threshold": 1186,
+          "coverage": 0.946528,
+          "precision": 0.99081
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3271,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.129013
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 412,
+          "tp_above_threshold": 260,
+          "coverage": 1.0,
+          "precision": 0.631068
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 6,
+          "tp_above_threshold": 6,
+          "coverage": 0.545455,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.9,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3117,
+      "benign_wrongly_flagged_per_100k": 1105.02,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 278723,
+          "tp_above_threshold": 276472,
+          "coverage": 0.98013,
+          "precision": 0.991924
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 53078,
+          "tp_above_threshold": 52980,
+          "coverage": 0.849175,
+          "precision": 0.998154
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 885,
+          "tp_above_threshold": 249,
+          "coverage": 0.876761,
+          "precision": 0.281356
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1190,
+          "tp_above_threshold": 1185,
+          "coverage": 0.94573,
+          "precision": 0.995798
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3271,
+          "tp_above_threshold": 422,
+          "coverage": 0.979118,
+          "precision": 0.129013
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 405,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.632099
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 4,
+          "tp_above_threshold": 4,
+          "coverage": 0.363636,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.95,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 3073,
+      "benign_wrongly_flagged_per_100k": 1089.42,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 273399,
+          "tp_above_threshold": 273031,
+          "coverage": 0.967931,
+          "precision": 0.998654
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 52376,
+          "tp_above_threshold": 52288,
+          "coverage": 0.838083,
+          "precision": 0.99832
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 824,
+          "tp_above_threshold": 237,
+          "coverage": 0.834507,
+          "precision": 0.287621
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1186,
+          "tp_above_threshold": 1185,
+          "coverage": 0.94573,
+          "precision": 0.999157
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 3244,
+          "tp_above_threshold": 420,
+          "coverage": 0.974478,
+          "precision": 0.12947
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 403,
+          "tp_above_threshold": 256,
+          "coverage": 0.984615,
+          "precision": 0.635236
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 4,
+          "tp_above_threshold": 4,
+          "coverage": 0.363636,
+          "precision": 1.0
+        }
+      }
+    },
+    {
+      "threshold": 0.99,
+      "benign_total": 282077,
+      "benign_wrongly_flagged": 161,
+      "benign_wrongly_flagged_per_100k": 57.08,
+      "per_class": {
+        "BENIGN": {
+          "support": 282077,
+          "pred_above_threshold": 255380,
+          "tp_above_threshold": 255338,
+          "coverage": 0.905207,
+          "precision": 0.999836
+        },
+        "DOS_DDOS": {
+          "support": 62390,
+          "pred_above_threshold": 50298,
+          "tp_above_threshold": 50292,
+          "coverage": 0.806091,
+          "precision": 0.999881
+        },
+        "PORTSCAN": {
+          "support": 284,
+          "pred_above_threshold": 228,
+          "tp_above_threshold": 215,
+          "coverage": 0.757042,
+          "precision": 0.942982
+        },
+        "BRUTEFORCE": {
+          "support": 1253,
+          "pred_above_threshold": 1179,
+          "tp_above_threshold": 1179,
+          "coverage": 0.940942,
+          "precision": 1.0
+        },
+        "WEBATTACK": {
+          "support": 431,
+          "pred_above_threshold": 42,
+          "tp_above_threshold": 42,
+          "coverage": 0.097448,
+          "precision": 1.0
+        },
+        "BOT": {
+          "support": 260,
+          "pred_above_threshold": 393,
+          "tp_above_threshold": 251,
+          "coverage": 0.965385,
+          "precision": 0.638677
+        },
+        "INFILTRATION": {
+          "support": 11,
+          "pred_above_threshold": 3,
+          "tp_above_threshold": 3,
+          "coverage": 0.272727,
+          "precision": 1.0
+        }
+      }
+    }
+  ],
+  "suggested_auto_contain_classes": [
+    "DOS_DDOS",
+    "BRUTEFORCE"
+  ],
+  "artifacts": {
+    "manifest_path": "C:\\Users\\Lenovo\\OneDrive\\Desktop\\Cybershield\\CyberShield-Intelligent-IDS-Platform\\backend\\detection\\core_ml\\model_bin\\suricata16_cal_manifest.json",
+    "model_path": "C:\\Users\\Lenovo\\OneDrive\\Desktop\\Cybershield\\CyberShield-Intelligent-IDS-Platform\\backend\\detection\\core_ml\\model_bin\\suricata16_cal_rf_model.pkl",
+    "scaler_path": "C:\\Users\\Lenovo\\OneDrive\\Desktop\\Cybershield\\CyberShield-Intelligent-IDS-Platform\\backend\\detection\\core_ml\\model_bin\\suricata16_cal_scaler.pkl",
+    "model_sha256": "4099e7b1205c093e01d85c8a6a63db7f5730685770af2225f5cd38a5d8e92bed",
+    "scaler_sha256": "093027d68de14e8a93452965ef0e4c228ac821440c48fff18e3cb66a791d077f",
+    "manifest": {
+      "version": "v3.1-suricata16-sigmoid",
+      "dataset": "CIC-IDS2017",
+      "taxonomy": "cic7",
+      "training_date": "2026-12-11",
+      "n_estimators": 50,
+      "calibration_method": "sigmoid",
+      "ece_before": 0.017732,
+      "ece_after": 0.016477,
+      "brier_before": 0.046781,
+      "brier_after": 0.048681,
+      "model_file": "suricata16_cal_rf_model.pkl",
+      "model_sha256": "4099e7b1205c093e01d85c8a6a63db7f5730685770af2225f5cd38a5d8e92bed",
+      "scaler_file": "suricata16_cal_scaler.pkl",
+      "scaler_sha256": "093027d68de14e8a93452965ef0e4c228ac821440c48fff18e3cb66a791d077f",
+      "benign_class": "BENIGN",
+      "classes": [
+        "BENIGN",
+        "DOS_DDOS",
+        "PORTSCAN",
+        "BRUTEFORCE",
+        "WEBATTACK",
+        "BOT",
+        "INFILTRATION"
+      ],
+      "features": [
+        "flow_duration",
+        "fwd_packets",
+        "bwd_packets",
+        "src_bytes",
+        "dst_bytes",
+        "fwd_pkt_len_mean",
+        "bwd_pkt_len_mean",
+        "flow_bytes_s",
+        "flow_packets_s",
+        "fin_flag_count",
+        "syn_flag_count",
+        "rst_flag_count",
+        "psh_flag_count",
+        "ack_flag_count",
+        "urg_flag_count",
+        "down_up_ratio"
+      ]
+    }
+  }
+}

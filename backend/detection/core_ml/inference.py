@@ -190,6 +190,37 @@ class IntrusionClassifier:
                 f"expected {expected}, got {actual}"
             )
 
+    @staticmethod
+    def _configure_single_thread(estimator: Any) -> None:
+        visited = set()
+        stack = [estimator]
+        while stack:
+            obj = stack.pop()
+            if obj is None or id(obj) in visited:
+                continue
+            visited.add(id(obj))
+            if hasattr(obj, "n_jobs"):
+                try:
+                    obj.n_jobs = 1  # single-thread avoids per-row joblib pool overhead
+                except Exception:
+                    pass
+            if hasattr(obj, "estimator"):
+                stack.append(obj.estimator)
+            for cal in getattr(obj, "calibrated_classifiers_", ()) or ():
+                stack.append(cal)
+
+    @staticmethod
+    def _unwrap_tree_estimator(estimator: Any) -> Any:
+        curr = estimator
+        for _ in range(5):
+            if hasattr(curr, "calibrated_classifiers_") and curr.calibrated_classifiers_:
+                curr = curr.calibrated_classifiers_[0]
+            elif hasattr(curr, "estimator"):
+                curr = curr.estimator
+            else:
+                break
+        return curr
+
     def _reset_loaded_state(self) -> None:
         self._model = None
         self._scaler = None
@@ -269,8 +300,7 @@ class IntrusionClassifier:
 
             # Safe to unpickle now that SHA-256 hashes matched
             self._model = joblib.load(model_path)
-            if hasattr(self._model, "n_jobs"):
-                self._model.n_jobs = 1  # single-thread avoids per-row joblib pool overhead
+            self._configure_single_thread(self._model)
             self._scaler = joblib.load(scaler_path) if scaler_path is not None else None
             self._feature_cols = list(manifest["features"])
             self._class_names = list(manifest["classes"])
@@ -436,7 +466,7 @@ class IntrusionClassifier:
             # Build SHAP explainer once; cache on instance
             if self._explainer is None:
                 self._explainer = shap.TreeExplainer(
-                    self._model,
+                    self._unwrap_tree_estimator(self._model),
                     feature_perturbation="tree_path_dependent",
                 )
                 logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")

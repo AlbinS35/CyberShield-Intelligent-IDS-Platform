@@ -136,6 +136,15 @@ def map_label(raw_label: Any, taxonomy: str = "cic7") -> Optional[int]:
     return 6 if (taxonomy == "cic7" and key) else None
 
 
+def parse_trafficlabelling_timestamps(series: pd.Series) -> pd.Series:
+    """Parse CIC-IDS2017 TrafficLabelling timestamps (dayfirst) and shift 12h afternoon hours (<8) by +12h."""
+    ts = pd.to_datetime(series, dayfirst=True, format="mixed", errors="coerce").copy()
+    pm_mask = ts.notna() & (ts.dt.hour < 8)
+    if pm_mask.any():
+        ts.loc[pm_mask] = ts.loc[pm_mask] + pd.Timedelta(hours=12)
+    return ts
+
+
 def load_corrected_labels(labels_path: Optional[str]) -> Optional[Dict[str, str]]:
     if not labels_path:
         return None
@@ -197,10 +206,18 @@ def clean_day_dataframe(
     df.dropna(subset=list(feature_cols), inplace=True)
     inf_nan_rows_dropped = before_na - len(df)
 
+    ts_min_str = None
+    ts_max_str = None
     if has_traffic_meta:
-        df["_ts_sort"] = pd.to_datetime(df["Timestamp"], errors="coerce")
+        df["_ts_sort"] = parse_trafficlabelling_timestamps(df["Timestamp"])
         df.dropna(subset=["_ts_sort"], inplace=True)
         df.sort_values(["_ts_sort", "Flow ID", "Source IP"], kind="mergesort", inplace=True)
+        if not df["_ts_sort"].is_monotonic_increasing:
+            raise AssertionError(f"{file_name}: rows are not sorted by corrected timestamp")
+        if len(df) > 0:
+            ts_min_str = str(df["_ts_sort"].iloc[0])
+            ts_max_str = str(df["_ts_sort"].iloc[-1])
+            print(f"[TS] {file_name}: min={ts_min_str} max={ts_max_str}")
         df.drop(columns=["_ts_sort"], inplace=True)
 
     before_dup = len(df)
@@ -211,6 +228,8 @@ def clean_day_dataframe(
     stats = {
         "file": file_name,
         "has_traffic_labelling_cols": has_traffic_meta,
+        "ts_min": ts_min_str,
+        "ts_max": ts_max_str,
         "rows_before_clean": rows_before,
         "unmapped_dropped": unmapped_dropped,
         "inf_values_found": inf_values_count,
