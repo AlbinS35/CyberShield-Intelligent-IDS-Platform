@@ -1,0 +1,311 @@
+"""Forensic case escalation, evidence bundle assembly, canonical SHA-256 sealing, and WS alerts."""
+
+import asyncio
+import hashlib
+import json
+import logging
+from datetime import timedelta
+from typing import Any, Dict, List, Optional
+
+from django.db import models, transaction
+from django.utils import timezone
+
+from .models import CaseTimeline, ForensicCase
+
+logger = logging.getLogger("cybershield.forensics.services")
+_WS_NOTIFY_TIMEOUT_SECONDS = 1.5
+
+
+def canonical_bundle_json(bundle: Dict[str, Any]) -> str:
+    """Serialize an evidence bundle deterministically for hashing."""
+    return json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def compute_bundle_sha256(bundle: Dict[str, Any]) -> str:
+    """Compute canonical SHA-256 hex digest of an evidence bundle."""
+    return hashlib.sha256(canonical_bundle_json(bundle).encode("utf-8")).hexdigest()
+
+
+def notify_tenant_ws(tenant_id: Any, event_type: str, payload: Dict[str, Any]) -> None:
+    """Send a bounded-timeout Channels notification to alerts_<tenant_id>; never raises."""
+    if not tenant_id:
+        return
+    try:
+        from asgiref.sync import async_to_sync
+        from channels.layers import get_channel_layer
+
+        channel_layer = get_channel_layer()
+        if channel_layer is None:
+            return
+        group_name = f"alerts_{tenant_id}"
+        message = {"type": event_type, **payload}
+
+        async def _send():
+            await asyncio.wait_for(
+                channel_layer.group_send(group_name, message),
+                timeout=_WS_NOTIFY_TIMEOUT_SECONDS,
+            )
+
+        async_to_sync(_send)()
+    except Exception as exc:
+        logger.warning(f"[WS] Notification '{event_type}' skipped for tenant {tenant_id}: {exc}")
+
+
+def _iso(dt) -> Optional[str]:
+    return dt.isoformat() if dt else None
+
+
+def build_evidence_bundle(
+    alert,
+    window_hours: int = 24,
+    max_timeline_items: int = 100,
+) -> Dict[str, Any]:
+    """
+    Assemble the forensic evidence bundle for an Alert without mock fallbacks:
+      - alert snapshot
+      - suricata_eve_json (raw NetworkEvent.raw_data if present)
+      - shap_attributions (real ensure_shap_explanation output or [])
+      - containment_logs (IPBlocklist + PlaybookExecution for source_ip)
+      - timeline (chronological related Alerts & NetworkEvents in bounded +/- window)
+    """
+    from detection.models import Alert, IPBlocklist, MLInferenceLog, PlaybookExecution
+    from detection.tasks import ensure_shap_explanation
+    from ingestion.models import NetworkEvent
+
+    net_ev = alert.network_event
+    suricata_eve_json = net_ev.raw_data if net_ev is not None else None
+
+    shap_attributions: List[Dict[str, Any]] = []
+    log_entry = None
+    if net_ev is not None:
+        log_entry = MLInferenceLog.objects.filter(network_event=net_ev).order_by("-inferred_at").first()
+        if log_entry is not None:
+            shap_attributions = ensure_shap_explanation(log_entry, top_n=8) or []
+
+    src_ip = alert.source_ip or (net_ev.source_ip if net_ev is not None else None)
+
+    ip_blocks_data: List[Dict[str, Any]] = []
+    execs_data: List[Dict[str, Any]] = []
+    if src_ip:
+        blocks = (
+            IPBlocklist.objects.filter(ip_address=src_ip)
+            .filter(models.Q(tenant=alert.tenant) | models.Q(is_global=True))
+            .order_by("blocked_at", "id")
+        )
+        ip_blocks_data = [
+            {
+                "id": str(b.id),
+                "ip_address": b.ip_address,
+                "reason": b.reason,
+                "blocked_at": _iso(b.blocked_at),
+                "expires_at": _iso(b.expires_at),
+                "is_active": b.is_active,
+                "is_global": b.is_global,
+            }
+            for b in blocks
+        ]
+
+    exec_qs = (
+        PlaybookExecution.objects.select_related("playbook")
+        .filter(playbook__tenant=alert.tenant)
+        .filter(models.Q(alert=alert) | (models.Q(target_ip=src_ip) if src_ip else models.Q(pk__in=[])))
+        .order_by("executed_at", "id")
+        .distinct()
+    )
+    execs_data = [
+        {
+            "id": str(ex.id),
+            "playbook_name": ex.playbook.name if ex.playbook else None,
+            "status": ex.status,
+            "target_ip": ex.target_ip,
+            "exit_code": ex.exit_code,
+            "is_dry_run": ex.is_dry_run,
+            "executed_at": _iso(ex.executed_at),
+            "completed_at": _iso(ex.completed_at),
+        }
+        for ex in exec_qs
+    ]
+
+    timeline_items: List[Dict[str, Any]] = []
+    if src_ip:
+        anchor = (
+            (net_ev.event_timestamp if net_ev is not None else None)
+            or alert.created_at
+            or timezone.now()
+        )
+        w_start = anchor - timedelta(hours=window_hours)
+        w_end = anchor + timedelta(hours=window_hours)
+
+        rel_events = (
+            NetworkEvent.objects.filter(
+                tenant=alert.tenant,
+                source_ip=src_ip,
+                event_timestamp__gte=w_start,
+                event_timestamp__lte=w_end,
+            )
+            .order_by("event_timestamp", "id")[:max_timeline_items]
+        )
+        for ev in rel_events:
+            timeline_items.append({
+                "kind": "NETWORK_EVENT",
+                "id": str(ev.id),
+                "timestamp": _iso(ev.event_timestamp),
+                "source_ip": ev.source_ip,
+                "destination_ip": ev.destination_ip,
+                "event_source": ev.event_source,
+                "ml_classification": ev.ml_classification,
+                "ml_confidence": ev.ml_confidence,
+                "log_hash": ev.log_hash,
+            })
+
+        rel_alerts = (
+            Alert.objects.filter(
+                tenant=alert.tenant,
+                source_ip=src_ip,
+                created_at__gte=w_start,
+                created_at__lte=w_end,
+            )
+            .order_by("created_at", "id")[:max_timeline_items]
+        )
+        for al in rel_alerts:
+            timeline_items.append({
+                "kind": "ALERT",
+                "id": str(al.id),
+                "timestamp": _iso(al.created_at),
+                "title": al.title,
+                "severity": al.severity,
+                "attack_type": al.attack_type,
+                "ml_confidence": al.ml_confidence,
+                "status": al.status,
+            })
+
+        timeline_items.sort(key=lambda item: (item["timestamp"] or "", item["kind"], item["id"]))
+        timeline_items = timeline_items[:max_timeline_items]
+
+    return {
+        "schema_version": 1,
+        "alert": {
+            "id": str(alert.id),
+            "title": alert.title,
+            "severity": alert.severity,
+            "attack_type": alert.attack_type,
+            "ml_confidence": alert.ml_confidence,
+            "playbook_gated": alert.playbook_gated,
+            "suricata_signature": alert.suricata_signature,
+            "suricata_severity": alert.suricata_severity,
+            "source_ip": src_ip,
+            "destination_ip": alert.destination_ip,
+            "created_at": _iso(alert.created_at),
+        },
+        "suricata_eve_json": suricata_eve_json,
+        "network_event": (
+            {
+                "id": str(net_ev.id),
+                "event_source": net_ev.event_source,
+                "event_timestamp": _iso(net_ev.event_timestamp),
+                "log_hash": net_ev.log_hash,
+                "chain_seq": net_ev.chain_seq,
+                "features_incomplete": net_ev.features_incomplete,
+            }
+            if net_ev is not None
+            else None
+        ),
+        "shap_attributions": shap_attributions,
+        "containment_logs": {
+            "ip_blocks": ip_blocks_data,
+            "playbook_executions": execs_data,
+        },
+        "timeline": timeline_items,
+    }
+
+
+def _seed_case_timeline_from_bundle(case: ForensicCase, alert, user) -> None:
+    if CaseTimeline.objects.filter(case=case).exists():
+        return
+    net_ev = alert.network_event
+    entries = []
+    t_base = (net_ev.event_timestamp if net_ev is not None else None) or alert.created_at or timezone.now()
+    entries.append(
+        CaseTimeline(
+            case=case,
+            category=CaseTimeline.EventCategory.DETECTION,
+            title=f"Alert Escalated to Forensic Case: {alert.title}"[:300],
+            description=alert.description or alert.title,
+            source_ip=alert.source_ip,
+            target_ip=alert.destination_ip,
+            source_system=net_ev.event_source if net_ev is not None else "CyberShield SOC",
+            network_event=net_ev,
+            event_time=t_base,
+            recorded_by=user,
+        )
+    )
+    entries.append(
+        CaseTimeline(
+            case=case,
+            category=CaseTimeline.EventCategory.RESPONSE,
+            title=f"Case Vault Opened: {case.case_number}"[:300],
+            description=f"Evidence bundle sealed (SHA-256: {case.bundle_sha256[:16]}...).",
+            source_ip=alert.source_ip,
+            target_ip=alert.destination_ip,
+            source_system="Forensic Vault",
+            event_time=case.created_at or timezone.now(),
+            recorded_by=user,
+        )
+    )
+    CaseTimeline.objects.bulk_create(entries)
+
+
+def escalate_alert(alert, user, assigned_to=None) -> ForensicCase:
+    """
+    Idempotently escalate an Alert into a ForensicCase with an integrity-sealed evidence bundle.
+    A repeated call for the same alert returns the existing ForensicCase without duplicating it.
+    """
+    from detection.models import Alert
+
+    with transaction.atomic():
+        locked_alert = Alert.objects.select_for_update().get(pk=alert.pk)
+        existing = (
+            ForensicCase.objects.select_related("escalated_by", "assigned_to", "alert")
+            .filter(alert=locked_alert)
+            .first()
+        )
+        if existing is not None:
+            return existing
+
+        bundle = build_evidence_bundle(locked_alert)
+        bundle_sha = compute_bundle_sha256(bundle)
+        src_ip = locked_alert.source_ip or (locked_alert.network_event.source_ip if locked_alert.network_event else None)
+        systems = [ip for ip in (src_ip, locked_alert.destination_ip) if ip]
+
+        case = ForensicCase.objects.create(
+            tenant=locked_alert.tenant,
+            alert=locked_alert,
+            title=f"Forensic Case: {locked_alert.title}"[:300],
+            description=locked_alert.description or f"Escalated from alert {locked_alert.id}",
+            status=ForensicCase.Status.OPEN,
+            escalated_by=user,
+            assigned_to=assigned_to,
+            lead_investigator=assigned_to,
+            attack_vector=locked_alert.attack_type or "",
+            affected_systems=systems,
+            evidence_bundle=bundle,
+            bundle_sha256=bundle_sha,
+        )
+        locked_alert.status = Alert.Status.ESCALATED
+        locked_alert.save(update_fields=["status"])
+        _seed_case_timeline_from_bundle(case, locked_alert, user)
+
+    notify_tenant_ws(
+        case.tenant_id,
+        "case.created",
+        {
+            "case": {
+                "id": str(case.id),
+                "case_number": case.case_number,
+                "alert_id": str(case.alert_id),
+                "status": case.status,
+                "bundle_sha256": case.bundle_sha256,
+            }
+        },
+    )
+    return case

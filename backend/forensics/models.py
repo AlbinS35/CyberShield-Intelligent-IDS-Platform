@@ -18,6 +18,7 @@ class ForensicCase(models.Model):
 
     class Status(models.TextChoices):
         OPEN = "OPEN", "Open"
+        IN_REVIEW = "IN_REVIEW", "In Review"
         ACTIVE = "ACTIVE", "Active Investigation"
         PENDING_REVIEW = "PENDING_REVIEW", "Pending Legal Review"
         CLOSED = "CLOSED", "Closed"
@@ -38,17 +39,33 @@ class ForensicCase(models.Model):
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
     classification = models.CharField(max_length=15, choices=Classification.choices, default=Classification.CONFIDENTIAL)
 
-    # Related incident (optional)
+    # Related alert (one-to-one for idempotent escalation) & incident (optional)
+    alert = models.OneToOneField(
+        "detection.Alert", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="forensic_case"
+    )
     related_incident = models.ForeignKey(
         "detection.Incident", on_delete=models.SET_NULL, null=True, blank=True,
         related_name="forensic_cases"
     )
 
-    # Investigator assignment
+    # Escalation & investigator assignment
+    escalated_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="escalated_cases"
+    )
+    assigned_to = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="assigned_forensic_cases"
+    )
     lead_investigator = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name="led_cases"
     )
+
+    # Evidence bundle snapshot (PostgreSQL JSONB) & canonical SHA-256 integrity seal
+    evidence_bundle = models.JSONField(default=dict, blank=True)
+    bundle_sha256 = models.CharField(max_length=64, blank=True, default="")
 
     # Metadata
     attack_vector = models.CharField(max_length=200, blank=True)
@@ -203,3 +220,20 @@ class ChainOfCustody(models.Model):
 
     def __str__(self):
         return f"[{self.action}] {self.evidence.title} by {self.performed_by} @ {self.timestamp}"
+
+
+class CaseComment(models.Model):
+    """Two-way investigation comment thread between Analyst and Investigator."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    case = models.ForeignKey(ForensicCase, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="case_comments")
+    body = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "tbl_case_comments"
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"Comment on {self.case.case_number} by {self.author_id}"
