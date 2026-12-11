@@ -19,6 +19,7 @@ import NetworkEvents       from './pages/Analyst/NetworkEvents'
 import IncidentManager     from './pages/Analyst/IncidentManager'
 
 import CaseManagement      from './pages/Investigator/CaseManagement'
+import CaseDetail          from './pages/Investigator/CaseDetail'
 import EvidenceVault       from './pages/Investigator/EvidenceVault'
 import ForensicTimeline    from './pages/Investigator/ForensicTimeline'
 
@@ -71,6 +72,13 @@ export default function App() {
                 <Route path="/forensics"             element={<CaseManagement />} />
                 <Route path="/forensics/evidence"    element={<EvidenceVault />} />
                 <Route path="/forensics/timeline/:caseId" element={<ForensicTimeline />} />
+              </Route>
+            </Route>
+
+            {/* Shared Analyst + Investigator Case Detail & Thread */}
+            <Route element={<ProtectedRoute roles={[ROLES.ANALYST, ROLES.INVESTIGATOR, ROLES.SUPER_ADMIN]} />}>
+              <Route element={<DashboardLayout />}>
+                <Route path="/forensics/cases/:caseId" element={<CaseDetail />} />
               </Route>
             </Route>
 

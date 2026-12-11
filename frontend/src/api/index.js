@@ -17,6 +17,7 @@ export const alertsAPI = {
   detail:        (id)     => api.get(`/detection/alerts/${id}/`),
   updateStatus:  (id, data) => api.patch(`/detection/alerts/${id}/`, data),
   escalate:      (id, data) => api.post(`/detection/alerts/${id}/escalate/`, data),
+  escalateToCase:(id, data = {}) => api.post(`/alerts/${id}/escalate/`, data),
   triggerPlaybook: (id, data) => api.post(`/detection/alerts/${id}/trigger-playbook/`, data),
 }
 
@@ -65,6 +66,8 @@ export const forensicsAPI = {
   updateCase:   (id, d) => api.patch(`/forensics/cases/${id}/`, d),
   caseTimeline: (id)  => api.get(`/forensics/cases/${id}/timeline/`),
   caseEvidence: (id)  => api.get(`/forensics/cases/${id}/evidence/`),
+  caseComments: (id)  => api.get(`/forensics/cases/${id}/comments/`),
+  addCaseComment: (id, d) => api.post(`/forensics/cases/${id}/comments/`, d),
   // Evidence
   uploadEvidence: (formData) => api.post('/forensics/evidence/', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }

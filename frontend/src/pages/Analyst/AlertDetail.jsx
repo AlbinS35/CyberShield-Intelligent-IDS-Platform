@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -31,7 +31,9 @@ const STATUS_LABELS = {
 
 export default function AlertDetail() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const [triggering, setTriggering] = useState(false)
+  const [escalatingCase, setEscalatingCase] = useState(false)
   const [selectedPlaybook, setSelectedPlaybook] = useState('')
 
   // Query details
@@ -89,6 +91,19 @@ export default function AlertDetail() {
       refetch()
     } catch {
       toast.error('Escalation failed')
+    }
+  }
+
+  const handleEscalateToCase = async () => {
+    setEscalatingCase(true)
+    try {
+      const res = await alertsAPI.escalateToCase(id, {})
+      toast.success(`Escalated to ${res.data.case_number}`)
+      navigate(`/forensics/cases/${res.data.id}`)
+    } catch {
+      toast.error('Case escalation failed')
+    } finally {
+      setEscalatingCase(false)
     }
   }
 
@@ -157,6 +172,13 @@ export default function AlertDetail() {
                 className="px-3 py-1.5 rounded text-xs font-semibold bg-orange-500/10 text-orange-400 border border-orange-500/20 hover:bg-orange-500/20 transition-all"
               >
                 Escalate
+              </button>
+              <button
+                onClick={handleEscalateToCase}
+                disabled={escalatingCase}
+                className="px-3 py-1.5 rounded text-xs font-semibold bg-cyber-cyan/10 text-cyber-cyan border border-cyber-cyan/30 hover:bg-cyber-cyan/20 transition-all"
+              >
+                {escalatingCase ? 'Escalating...' : 'Escalate to Case'}
               </button>
               <button
                 onClick={() => handleUpdateStatus('RESOLVED')}
