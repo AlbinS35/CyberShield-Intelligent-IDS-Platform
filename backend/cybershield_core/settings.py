@@ -169,7 +169,7 @@ def _build_cache_config(redis_url: str, is_testing: bool = False) -> dict:
     """Return RedisCache config when REDIS_URL is configured (outside tests), else LocMemCache."""
     if redis_url and not is_testing:
         cache_cfg = {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "BACKEND": "cybershield_core.cache_backend.ResilientRedisCache",
             "LOCATION": redis_url,
         }
         if redis_url.startswith("rediss://"):

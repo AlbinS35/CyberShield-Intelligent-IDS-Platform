@@ -10,15 +10,22 @@ Drawback mitigations implemented here:
      never block the <50ms inference latency budget.
 """
 
+import asyncio
 import logging
 import ipaddress
 import os
 import subprocess
 import shlex
+import threading
+import time
 from datetime import datetime, timezone
 from celery import shared_task
 
 logger = logging.getLogger("cybershield.detection.tasks")
+_WS_LOG_LOCK = threading.Lock()
+_LAST_WS_FAIL_LOG_MONO = 0.0
+_WS_BROADCAST_TIMEOUT_SECONDS = 1.5
+_WS_FAIL_LOG_INTERVAL_SECONDS = 60.0
 
 # ── Confidence Gate Configuration ─────────────────────────────────────────────
 # AUTO playbooks only fire when BOTH conditions are met:
@@ -532,7 +539,8 @@ def _should_gate_playbook(
 
 
 def _broadcast_alert(alert) -> None:
-    """Send new alert to Django Channels tenant group via Redis."""
+    """Send new alert to Django Channels tenant group via Redis with bounded timeout and 1/min error log."""
+    global _LAST_WS_FAIL_LOG_MONO
     try:
         from channels.layers import get_channel_layer
         from asgiref.sync import async_to_sync
@@ -540,15 +548,27 @@ def _broadcast_alert(alert) -> None:
 
         channel_layer = get_channel_layer()
         group_name = f"alerts_{alert.tenant_id}"
-        async_to_sync(channel_layer.group_send)(
-            group_name,
-            {
-                "type":  "alert.new",
-                "alert": AlertSerializer(alert).data,
-            },
-        )
+        payload = {
+            "type": "alert.new",
+            "alert": AlertSerializer(alert).data,
+        }
+
+        async def _send_with_timeout():
+            await asyncio.wait_for(
+                channel_layer.group_send(group_name, payload),
+                timeout=_WS_BROADCAST_TIMEOUT_SECONDS,
+            )
+
+        async_to_sync(_send_with_timeout)()
     except Exception as exc:
-        logger.warning(f"WebSocket broadcast failed: {exc}")
+        now = time.monotonic()
+        should_log = False
+        with _WS_LOG_LOCK:
+            if now - _LAST_WS_FAIL_LOG_MONO >= _WS_FAIL_LOG_INTERVAL_SECONDS:
+                _LAST_WS_FAIL_LOG_MONO = now
+                should_log = True
+        if should_log:
+            logger.warning(f"WebSocket broadcast failed (logged max 1/min): {exc}")
 
 
 def _auto_trigger_playbooks(alert) -> None:
