@@ -365,3 +365,52 @@ class MerkleBatchSealingTest(TestCase):
         b2 = MerkleBatch.objects.get(tenant=self.t1, batch_seq=2)
         self.assertEqual((b2.first_chain_seq, b2.last_chain_seq, b2.leaf_count), (3, 3, 1))
         self.assertEqual(b2.root_hex, build_tree([e3.log_hash]).root)
+
+
+class MerkleAnchoringTest(TestCase):
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Anchor Org", slug="anchor-org")
+        NetworkEvent.objects.create(
+            tenant=self.tenant, source_ip="10.0.0.10", destination_ip="10.0.0.11",
+            raw_data={"n": 1}, log_hash="a" * 64, chain_seq=1,
+        )
+
+    def test_null_anchorer_default_and_opentimestamps_mocked_success_and_retry(self):
+        import base64
+        import json
+        import requests
+        from unittest.mock import MagicMock
+        from django.test import override_settings
+        from forensics.anchoring import NullAnchorer, OpenTimestampsAnchorer, get_anchorer
+        from forensics.models import MerkleBatch
+        from forensics.services import retry_pending_anchors, seal_tenant_merkle_batch
+
+        self.assertIsInstance(get_anchorer(), NullAnchorer)
+        b_local = seal_tenant_merkle_batch(self.tenant.id)
+        self.assertEqual(b_local.anchor_type, "none")
+        self.assertEqual(b_local.anchor_status, MerkleBatch.AnchorStatus.LOCAL)
+        self.assertEqual(b_local.anchor_proof, "")
+
+        # Add event 2 & switch to opentimestamps -> network timeout falls back safely to PENDING
+        NetworkEvent.objects.create(
+            tenant=self.tenant, source_ip="10.0.0.10", destination_ip="10.0.0.11",
+            raw_data={"n": 2}, log_hash="b" * 64, chain_seq=2,
+        )
+        with override_settings(MERKLE_ANCHOR="opentimestamps"):
+            self.assertIsInstance(get_anchorer(), OpenTimestampsAnchorer)
+            with patch("forensics.anchoring.requests.post", side_effect=requests.Timeout("timed out")):
+                b_pending = seal_tenant_merkle_batch(self.tenant.id)
+            self.assertEqual(b_pending.anchor_type, "opentimestamps")
+            self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
+            self.assertEqual(b_pending.anchor_proof, "")
+
+            # Retry with mocked HTTP 200 stores OTS proof without network
+            fake_resp = MagicMock(status_code=200, content=b"\x00OpenTimestampsProof")
+            with patch("forensics.anchoring.requests.post", return_value=fake_resp) as mock_post:
+                retried = retry_pending_anchors(tenant_filter=self.tenant.slug)
+            self.assertEqual(retried, 1)
+            self.assertEqual(mock_post.call_args.kwargs["data"], bytes.fromhex(b_pending.root_hex))
+            b_pending.refresh_from_db()
+            self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
+            decoded = json.loads(b_pending.anchor_proof)
+            self.assertEqual(base64.b64decode(decoded["ots_b64"]), b"\x00OpenTimestampsProof")

@@ -401,4 +401,5 @@ AUTO_CONTAIN_CLASSES = [
     for c in _raw_auto_contain_classes.split(",")
     if c.strip()
 ]
+MERKLE_ANCHOR = config("MERKLE_ANCHOR", default="none").strip().lower()
 

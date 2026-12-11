@@ -5,9 +5,10 @@ from celery import shared_task
 
 @shared_task(bind=True, max_retries=1)
 def seal_merkle_batches(self, tenant_id: str = None):
-    """Seal newly chained events into per-tenant MerkleBatches."""
-    from .services import seal_all_tenants_merkle_batches
+    """Seal newly chained events into per-tenant MerkleBatches and retry pending anchors."""
+    from .services import retry_pending_anchors, seal_all_tenants_merkle_batches
 
+    retry_pending_anchors(tenant_filter=tenant_id)
     batches = seal_all_tenants_merkle_batches(tenant_filter=tenant_id)
     return [
         {

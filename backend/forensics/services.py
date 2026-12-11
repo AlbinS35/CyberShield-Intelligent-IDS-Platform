@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from django.db import models, transaction
 from django.utils import timezone
 
+from .anchoring import get_anchorer
 from .models import CaseTimeline, ForensicCase, MerkleBatch
 from .merkle import build_tree
 
@@ -316,13 +317,21 @@ def escalate_alert(alert, user, assigned_to=None) -> ForensicCase:
     return case
 
 
-def seal_tenant_merkle_batch(tenant_id) -> Optional[MerkleBatch]:
+def seal_tenant_merkle_batch(tenant_id, anchorer=None) -> Optional[MerkleBatch]:
     """
     Create the next MerkleBatch for `tenant_id` covering all sealed, unbatched
-    NetworkEvents ordered by chain_seq. Returns None if no new sealed leaves exist.
+    NetworkEvents ordered by chain_seq, then anchor the root (default MERKLE_ANCHOR=none).
+    Returns None if no new sealed leaves exist.
     """
     from authentication.models import Tenant
     from ingestion.models import NetworkEvent
+
+    active_anchorer = anchorer or get_anchorer()
+    initial_status = (
+        MerkleBatch.AnchorStatus.LOCAL
+        if active_anchorer.anchor_type == "none"
+        else MerkleBatch.AnchorStatus.PENDING
+    )
 
     with transaction.atomic():
         tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
@@ -356,11 +365,48 @@ def seal_tenant_merkle_batch(tenant_id) -> Optional[MerkleBatch]:
             leaf_count=len(leaves),
             first_chain_seq=int(events[0]["chain_seq"]),
             last_chain_seq=int(events[-1]["chain_seq"]),
-            anchor_type="none",
-            anchor_status=MerkleBatch.AnchorStatus.LOCAL,
+            anchor_type=active_anchorer.anchor_type,
+            anchor_status=initial_status,
             anchor_proof="",
         )
-        return batch
+
+    if active_anchorer.anchor_type != "none":
+        res = active_anchorer.anchor(batch.root_hex)
+        batch.anchor_type = res.anchor_type
+        batch.anchor_status = res.anchor_status
+        batch.anchor_proof = res.anchor_proof
+        batch.save(update_fields=["anchor_type", "anchor_status", "anchor_proof"])
+    return batch
+
+
+def retry_pending_anchors(tenant_filter: Optional[str] = None, anchorer=None) -> int:
+    """Retry any MerkleBatch with anchor_status=PENDING and empty anchor_proof."""
+    active_anchorer = anchorer or get_anchorer()
+    if active_anchorer.anchor_type == "none":
+        return 0
+    qs = MerkleBatch.objects.filter(
+        anchor_type=active_anchorer.anchor_type,
+        anchor_status=MerkleBatch.AnchorStatus.PENDING,
+        anchor_proof="",
+    ).order_by("created_at")
+    if tenant_filter:
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(tenant_filter))
+            qs = qs.filter(models.Q(tenant_id=tenant_filter) | models.Q(tenant__slug=tenant_filter))
+        except ValueError:
+            qs = qs.filter(tenant__slug=tenant_filter)
+
+    updated = 0
+    for batch in qs:
+        res = active_anchorer.anchor(batch.root_hex)
+        if res.anchor_proof or res.anchor_status != batch.anchor_status:
+            batch.anchor_status = res.anchor_status
+            batch.anchor_proof = res.anchor_proof
+            batch.save(update_fields=["anchor_status", "anchor_proof"])
+            if res.anchor_proof:
+                updated += 1
+    return updated
 
 
 def seal_all_tenants_merkle_batches(tenant_filter: Optional[str] = None) -> List[MerkleBatch]:
