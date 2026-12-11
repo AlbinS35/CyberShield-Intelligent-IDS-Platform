@@ -414,3 +414,86 @@ class MerkleAnchoringTest(TestCase):
             self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
             decoded = json.loads(b_pending.anchor_proof)
             self.assertEqual(base64.b64decode(decoded["ots_b64"]), b"\x00OpenTimestampsProof")
+
+
+class MerkleProofAPITest(TestCase):
+    def setUp(self):
+        self.tenant_a = Tenant.objects.create(name="Proof Org A", slug="proof-org-a")
+        self.tenant_b = Tenant.objects.create(name="Proof Org B", slug="proof-org-b")
+        self.analyst_a = User.objects.create_user(
+            email="p_analyst_a@test.local", password="StrongPass!123",
+            first_name="A", last_name="A", role=User.Role.ANALYST, tenant=self.tenant_a,
+        )
+        self.analyst_b = User.objects.create_user(
+            email="p_analyst_b@test.local", password="StrongPass!123",
+            first_name="B", last_name="B", role=User.Role.ANALYST, tenant=self.tenant_b,
+        )
+        self.e1 = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"seq": 1}, log_hash="1" * 64, chain_seq=1,
+        )
+        self.e2 = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"seq": 2}, log_hash="2" * 64, chain_seq=2,
+        )
+        self.e3 = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"seq": 3}, log_hash="3" * 64, chain_seq=3,
+        )
+        self.unbatched = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"seq": 4}, log_hash="4" * 64, chain_seq=None,
+        )
+        from forensics.services import seal_tenant_merkle_batch
+        self.batch = seal_tenant_merkle_batch(self.tenant_a.id)
+
+    def test_event_merkle_proof_and_verify_proof_tenant_isolated(self):
+        import json
+        from rest_framework.test import APIClient
+
+        proof_url = f"/api/forensics/events/{self.e2.id}/merkle-proof/"
+        verify_url = "/api/forensics/verify-proof/"
+
+        # Unauthenticated rejected
+        self.assertEqual(APIClient().get(proof_url).status_code, 401)
+        self.assertEqual(APIClient().get(verify_url).status_code, 401)
+
+        # Cross-tenant user blocked (404)
+        client_b = APIClient()
+        client_b.force_authenticate(user=self.analyst_b)
+        self.assertEqual(client_b.get(proof_url).status_code, 404)
+        self.assertEqual(client_b.get(verify_url, {"batch_id": str(self.batch.id)}).status_code, 404)
+
+        # Same-tenant analyst gets proof + verifies it
+        client_a = APIClient()
+        client_a.force_authenticate(user=self.analyst_a)
+        resp = client_a.get(proof_url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["leaf"], self.e2.log_hash)
+        self.assertEqual(resp.data["root"], self.batch.root_hex)
+        self.assertEqual(resp.data["anchor_status"], "LOCAL")
+        self.assertEqual(resp.data["batch"]["batch_seq"], 1)
+
+        vr = client_a.get(verify_url, {
+            "leaf": resp.data["leaf"],
+            "root": resp.data["root"],
+            "proof": json.dumps(resp.data["proof"]),
+        })
+        self.assertEqual(vr.status_code, 200)
+        self.assertTrue(vr.data["verified"])
+        self.assertTrue(vr.data["tenant_batch_found"])
+
+        # Tampered leaf fails verification
+        vr_bad = client_a.get(verify_url, {
+            "leaf": "f" * 64,
+            "root": resp.data["root"],
+            "proof": json.dumps(resp.data["proof"]),
+        })
+        self.assertEqual(vr_bad.status_code, 200)
+        self.assertFalse(vr_bad.data["verified"])
+
+        # Unbatched event returns 404
+        self.assertEqual(
+            client_a.get(f"/api/forensics/events/{self.unbatched.id}/merkle-proof/").status_code,
+            404,
+        )

@@ -332,3 +332,123 @@ class CaseTimelineViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         event_time = self.request.data.get("event_time") or timezone.now()
         serializer.save(recorded_by=self.request.user, event_time=event_time)
+
+
+class EventMerkleProofView(APIView):
+    """GET /api/forensics/events/<event_id>/merkle-proof/ — tenant-isolated inclusion proof."""
+
+    permission_classes = [permissions.IsAuthenticated, IsAnalystOrAbove]
+
+    def get(self, request, event_id):
+        from ingestion.models import NetworkEvent
+        from .merkle import build_tree
+        from .models import MerkleBatch
+
+        event = get_object_or_404(NetworkEvent, id=event_id, tenant=request.user.tenant)
+        if event.chain_seq is None or not event.log_hash:
+            return Response(
+                {"detail": "Event is not sealed in the per-tenant hash chain yet."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        batch = (
+            MerkleBatch.objects.filter(
+                tenant=request.user.tenant,
+                first_chain_seq__lte=event.chain_seq,
+                last_chain_seq__gte=event.chain_seq,
+            )
+            .order_by("-batch_seq")
+            .first()
+        )
+        if batch is None:
+            return Response(
+                {"detail": "Event has not been batched into a Merkle root yet."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        batch_events = list(
+            NetworkEvent.objects.filter(
+                tenant=request.user.tenant,
+                chain_seq__isnull=False,
+                chain_seq__gte=batch.first_chain_seq,
+                chain_seq__lte=batch.last_chain_seq,
+            )
+            .exclude(log_hash="")
+            .order_by("chain_seq")
+            .values("id", "chain_seq", "log_hash")
+        )
+        idx = next((i for i, row in enumerate(batch_events) if str(row["id"]) == str(event.id)), None)
+        if idx is None:
+            return Response({"detail": "Event leaf missing from batch range."}, status=status.HTTP_404_NOT_FOUND)
+
+        tree = build_tree([row["log_hash"] for row in batch_events])
+        proof = tree.get_proof(idx)
+        return Response({
+            "event_id": str(event.id),
+            "chain_seq": event.chain_seq,
+            "leaf": event.log_hash,
+            "leaf_index": idx,
+            "proof": proof,
+            "root": batch.root_hex,
+            "batch": {
+                "id": str(batch.id),
+                "batch_seq": batch.batch_seq,
+                "leaf_count": batch.leaf_count,
+                "first_chain_seq": batch.first_chain_seq,
+                "last_chain_seq": batch.last_chain_seq,
+                "created_at": batch.created_at.isoformat() if batch.created_at else None,
+            },
+            "anchor_type": batch.anchor_type,
+            "anchor_status": batch.anchor_status,
+            "anchor_proof": batch.anchor_proof,
+        })
+
+
+class VerifyMerkleProofView(APIView):
+    """GET /api/forensics/verify-proof/ — verify a submitted Merkle inclusion proof."""
+
+    permission_classes = [permissions.IsAuthenticated, IsAnalystOrAbove]
+
+    def get(self, request):
+        import json
+        from .merkle import verify_proof
+        from .models import MerkleBatch
+
+        leaf = request.query_params.get("leaf") or (request.data.get("leaf") if isinstance(request.data, dict) else None)
+        root = request.query_params.get("root") or (request.data.get("root") if isinstance(request.data, dict) else None)
+        raw_proof = request.query_params.get("proof")
+        if raw_proof is None and isinstance(request.data, dict):
+            raw_proof = request.data.get("proof")
+
+        batch_id = request.query_params.get("batch_id")
+        if batch_id:
+            batch = get_object_or_404(MerkleBatch, id=batch_id, tenant=request.user.tenant)
+            root = root or batch.root_hex
+
+        if leaf is None or root is None or raw_proof is None:
+            return Response(
+                {"detail": "Query parameters 'leaf', 'proof', and 'root' are required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if isinstance(raw_proof, str):
+            try:
+                proof = json.loads(raw_proof)
+            except json.JSONDecodeError:
+                return Response({"detail": "'proof' must be valid JSON."}, status=status.HTTP_400_BAD_REQUEST)
+        else:
+            proof = raw_proof
+
+        if not isinstance(proof, list):
+            return Response({"detail": "'proof' must be a JSON list."}, status=status.HTTP_400_BAD_REQUEST)
+
+        verified = verify_proof(leaf, proof, str(root))
+        tenant_batch_found = MerkleBatch.objects.filter(
+            tenant=request.user.tenant, root_hex=str(root)
+        ).exists()
+        return Response({
+            "verified": verified,
+            "leaf": leaf,
+            "root": root,
+            "tenant_batch_found": tenant_batch_found,
+        })
