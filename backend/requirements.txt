@@ -34,13 +34,14 @@ cryptography==42.*
 argon2-cffi==25.1.*
 
 # ─── Machine Learning ─────────────────────────────────────
-scikit-learn==1.6.*        # Compatible with numpy 1.26.x; retrain pkl if upgrading
-numpy==1.26.*
-pandas==2.2.*
-joblib>=1.4.0
+scikit-learn==1.9.*        # Matched to Python 3.12 + local training artifact
+numpy==2.5.*
+scipy==1.18.*
+pandas==2.3.*
+joblib>=1.5.0
 
 # ─── Explainability (SHAP for RF model) ───────────────────
-shap==0.45.*
+shap==0.54.*
 
 # ─── HTTP Requests (Wazuh API bridge) ────────────────────
 requests==2.31.*

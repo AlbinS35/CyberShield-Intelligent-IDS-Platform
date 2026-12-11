@@ -6,6 +6,7 @@ SHAP explanations are computed asynchronously and stored in MLInferenceLog.
 """
 
 import os
+import threading
 import time
 import logging
 import numpy as np
@@ -132,6 +133,7 @@ class IntrusionClassifier:
             cls._instance._dataset_src  = "NSL-KDD"
             cls._instance._model_version = "v1.0"
             cls._instance._manifest_spec = None
+            cls._instance._explainer_lock = threading.Lock()
         return cls._instance
 
     # ── Loading ───────────────────────────────────────────────────────────────
@@ -445,6 +447,45 @@ class IntrusionClassifier:
 
     # ── SHAP Explainability ───────────────────────────────────────────────────
 
+    def warmup_shap(self) -> bool:
+        """Optionally pre-import shap and build TreeExplainer in a background thread."""
+        try:
+            import shap
+
+            with self._explainer_lock:
+                if not self.is_loaded:
+                    self.load()
+                if not self.is_loaded:
+                    return False
+                if self._explainer is None:
+                    self._explainer = shap.TreeExplainer(
+                        self._unwrap_tree_estimator(self._model),
+                        feature_perturbation="tree_path_dependent",
+                    )
+                    logger.info(
+                        f"[ML] SHAP warmup complete for {self._dataset_src} model"
+                    )
+            return True
+        except Exception as exc:
+            logger.warning(f"[ML] SHAP warmup skipped: {exc}")
+            return False
+
+    def maybe_start_shap_warmup(self) -> bool:
+        """Start background SHAP warmup thread only when SHAP_WARMUP env is truthy (default false)."""
+        raw = os.environ.get("SHAP_WARMUP", "")
+        if not raw.strip():
+            try:
+                from django.conf import settings as django_settings
+                if django_settings.configured:
+                    raw = str(getattr(django_settings, "SHAP_WARMUP", "") or "")
+            except Exception:
+                raw = ""
+        if str(raw).strip().lower() not in {"1", "true", "yes", "on"}:
+            return False
+        t = threading.Thread(target=self.warmup_shap, name="cybershield-shap-warmup", daemon=True)
+        t.start()
+        return True
+
     def explain(self, features: Dict[str, Any], top_n: int = 10) -> List[Dict]:
         """
         Compute SHAP feature contributions for a single prediction.
@@ -463,19 +504,20 @@ class IntrusionClassifier:
         try:
             import shap
 
-            # Build SHAP explainer once; cache on instance
-            if self._explainer is None:
-                self._explainer = shap.TreeExplainer(
-                    self._unwrap_tree_estimator(self._model),
-                    feature_perturbation="tree_path_dependent",
-                )
-                logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")
+            # Build SHAP explainer once; cache per process
+            with self._explainer_lock:
+                if self._explainer is None:
+                    self._explainer = shap.TreeExplainer(
+                        self._unwrap_tree_estimator(self._model),
+                        feature_perturbation="tree_path_dependent",
+                    )
+                    logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")
 
-            vector = self._build_feature_vector(features)
+            normalized = self._normalize_feature_keys(features)
+            vector = self._build_feature_vector(normalized)
             if self._scaler:
                 vector = self._scaler.transform(vector)
 
-            # shap_values shape: (n_classes, 1, n_features)
             shap_values = self._explainer.shap_values(vector)
 
             # Use the class with highest probability (same as predict)
@@ -483,10 +525,17 @@ class IntrusionClassifier:
             class_idx = int(np.argmax(proba))
 
             if isinstance(shap_values, list):
-                # Multi-class output: list of arrays per class
-                sv = shap_values[class_idx][0]
+                # Legacy SHAP multi-class output: list of (n_samples, n_features) arrays
+                sv = np.asarray(shap_values[class_idx])[0]
             else:
-                sv = shap_values[0]
+                arr = np.asarray(shap_values)
+                if arr.ndim == 3:
+                    # Modern SHAP (>=0.45) multi-class output: (n_samples, n_features, n_classes)
+                    sv = arr[0, :, class_idx]
+                elif arr.ndim == 2:
+                    sv = arr[0]
+                else:
+                    sv = arr.reshape(-1)
 
             # Build ranked explanation
             ranked_indices = np.argsort(np.abs(sv))[::-1][:top_n]
@@ -494,9 +543,10 @@ class IntrusionClassifier:
             for idx in ranked_indices:
                 feat_name = self._feature_cols[idx] if idx < len(self._feature_cols) else f"feature_{idx}"
                 shap_val  = float(sv[idx])
+                raw_val = normalized.get(feat_name, 0.0)
                 explanation.append({
                     "feature":    feat_name,
-                    "value":      float(features.get(feat_name, 0.0)),
+                    "value":      float(0.0 if raw_val is None else raw_val),
                     "shap_value": round(shap_val, 5),
                     "direction":  "increases_risk" if shap_val > 0 else "decreases_risk",
                 })
@@ -555,6 +605,7 @@ class IntrusionClassifier:
 
 # Global singleton
 classifier = IntrusionClassifier()
+classifier.maybe_start_shap_warmup()
 
 # Convenience aliases (used in feature extraction)
 FEATURE_COLUMNS = NSL_FEATURE_COLUMNS

@@ -10,15 +10,22 @@ Drawback mitigations implemented here:
      never block the <50ms inference latency budget.
 """
 
+import asyncio
 import logging
 import ipaddress
 import os
 import subprocess
 import shlex
+import threading
+import time
 from datetime import datetime, timezone
 from celery import shared_task
 
 logger = logging.getLogger("cybershield.detection.tasks")
+_WS_LOG_LOCK = threading.Lock()
+_LAST_WS_FAIL_LOG_MONO = 0.0
+_WS_BROADCAST_TIMEOUT_SECONDS = 1.5
+_WS_FAIL_LOG_INTERVAL_SECONDS = 60.0
 
 # ── Confidence Gate Configuration ─────────────────────────────────────────────
 # AUTO playbooks only fire when BOTH conditions are met:
@@ -201,7 +208,7 @@ def classify_network_event(self, event_id: str):
     )
 
     # ── Log inference ─────────────────────────────────────────────────────────
-    log_entry = MLInferenceLog.objects.create(
+    MLInferenceLog.objects.create(
         network_event=event,
         input_features=features,
         prediction=prediction,
@@ -209,11 +216,8 @@ def classify_network_event(self, event_id: str):
         model_version=getattr(classifier, "_model_version", "v1.0"),
         inference_time_ms=round(elapsed_ms, 2),
         dataset_source=classifier.dataset_source,
-        # shap_explanation is populated asynchronously below
+        # SHAP is computed lazily on demand via ensure_shap_explanation()
     )
-
-    # ── Dispatch async SHAP explanation (non-blocking) ────────────────────────
-    generate_shap_explanation.delay(str(log_entry.id), features)
 
     # ── Create Alert if ML detected threat OR Suricata rule fired ─────────────
     if is_threat or suricata_sig:
@@ -280,34 +284,56 @@ def classify_network_event(self, event_id: str):
     return {"prediction": prediction, "confidence": confidence, "is_threat": is_threat}
 
 
-@shared_task(bind=True, max_retries=1, default_retry_delay=10)
-def generate_shap_explanation(self, log_entry_id: str, features: dict):
+def ensure_shap_explanation(inference_log, top_n: int = 8) -> list:
     """
-    Async Celery task: Compute SHAP explanation for a completed inference log.
+    Compute and persist SHAP attribution on demand for an MLInferenceLog.
 
-    Runs AFTER the main classification task returns so it never blocks
-    the <50ms inference latency budget. Stores results in MLInferenceLog.shap_explanation.
+    Returns the cached/saved explanation list if already present, or computes it
+    lazily and saves MLInferenceLog.shap_explanation. Returns [] when unavailable.
+    Reusable by future escalation/forensic workflows.
     """
-    from .models import MLInferenceLog
+    if inference_log is None:
+        return []
+    if inference_log.shap_explanation:
+        return inference_log.shap_explanation
+    if not inference_log.input_features:
+        return []
+
     from .core_ml.inference import classifier
+
+    if not classifier.is_loaded:
+        try:
+            classifier.load()
+        except Exception as exc:
+            logger.warning(f"Cannot load classifier for SHAP explanation: {exc}")
+            return []
+
+    try:
+        explanation = classifier.explain(inference_log.input_features, top_n=top_n)
+    except Exception as exc:
+        logger.warning(f"SHAP explanation generation failed for log {inference_log.id}: {exc}")
+        return []
+
+    if explanation:
+        inference_log.shap_explanation = explanation
+        inference_log.save(update_fields=["shap_explanation"])
+    return explanation or []
+
+
+@shared_task(bind=True, max_retries=1, default_retry_delay=10)
+def generate_shap_explanation(self, log_entry_id: str, features: dict = None):
+    """Backwards-compatible Celery wrapper delegating to ensure_shap_explanation()."""
+    from .models import MLInferenceLog
 
     try:
         log_entry = MLInferenceLog.objects.get(id=log_entry_id)
     except MLInferenceLog.DoesNotExist:
         logger.warning(f"MLInferenceLog {log_entry_id} not found for SHAP.")
-        return
+        return []
 
-    if not classifier.is_loaded:
-        classifier.load()
-
-    try:
-        explanation = classifier.explain(features, top_n=10)
-        if explanation:
-            log_entry.shap_explanation = explanation
-            log_entry.save(update_fields=["shap_explanation"])
-            logger.debug(f"SHAP explanation stored for log {log_entry_id}")
-    except Exception as exc:
-        logger.warning(f"SHAP explanation failed for log {log_entry_id}: {exc}")
+    if features and not log_entry.input_features:
+        log_entry.input_features = features
+    return ensure_shap_explanation(log_entry, top_n=10)
 
 
 def _first_present(sources: list[dict], keys: tuple[str, ...]):
@@ -532,7 +558,8 @@ def _should_gate_playbook(
 
 
 def _broadcast_alert(alert) -> None:
-    """Send new alert to Django Channels tenant group via Redis."""
+    """Send new alert to Django Channels tenant group via Redis with bounded timeout and 1/min error log."""
+    global _LAST_WS_FAIL_LOG_MONO
     try:
         from channels.layers import get_channel_layer
         from asgiref.sync import async_to_sync
@@ -540,15 +567,27 @@ def _broadcast_alert(alert) -> None:
 
         channel_layer = get_channel_layer()
         group_name = f"alerts_{alert.tenant_id}"
-        async_to_sync(channel_layer.group_send)(
-            group_name,
-            {
-                "type":  "alert.new",
-                "alert": AlertSerializer(alert).data,
-            },
-        )
+        payload = {
+            "type": "alert.new",
+            "alert": AlertSerializer(alert).data,
+        }
+
+        async def _send_with_timeout():
+            await asyncio.wait_for(
+                channel_layer.group_send(group_name, payload),
+                timeout=_WS_BROADCAST_TIMEOUT_SECONDS,
+            )
+
+        async_to_sync(_send_with_timeout)()
     except Exception as exc:
-        logger.warning(f"WebSocket broadcast failed: {exc}")
+        now = time.monotonic()
+        should_log = False
+        with _WS_LOG_LOCK:
+            if now - _LAST_WS_FAIL_LOG_MONO >= _WS_FAIL_LOG_INTERVAL_SECONDS:
+                _LAST_WS_FAIL_LOG_MONO = now
+                should_log = True
+        if should_log:
+            logger.warning(f"WebSocket broadcast failed (logged max 1/min): {exc}")
 
 
 def _auto_trigger_playbooks(alert) -> None:
