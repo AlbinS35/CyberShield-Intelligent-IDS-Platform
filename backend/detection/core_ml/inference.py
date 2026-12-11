@@ -215,6 +215,8 @@ class IntrusionClassifier:
     def _unwrap_tree_estimator(estimator: Any) -> Any:
         curr = estimator
         for _ in range(5):
+            if hasattr(curr, "estimators_") or hasattr(curr, "tree_"):
+                break
             if hasattr(curr, "calibrated_classifiers_") and curr.calibrated_classifiers_:
                 curr = curr.calibrated_classifiers_[0]
             elif hasattr(curr, "estimator"):
