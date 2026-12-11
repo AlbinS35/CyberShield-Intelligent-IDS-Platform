@@ -510,7 +510,7 @@ class SecurityConfigHardeningTest(TestCase):
         redis_cfg = _build_cache_config("rediss://default:secret@example.upstash.io:6379", is_testing=False)
         self.assertEqual(
             redis_cfg["default"]["BACKEND"],
-            "django.core.cache.backends.redis.RedisCache",
+            "cybershield_core.cache_backend.ResilientRedisCache",
         )
         self.assertEqual(redis_cfg["default"]["OPTIONS"], {"ssl_cert_reqs": None})
 
@@ -1076,3 +1076,115 @@ class Suricata16WiringTest(TestCase):
             bad_model = bad_resp.json()["model"]
             self.assertFalse(bad_model["loaded"])
             self.assertFalse(bad_model["hash_ok"])
+
+    def test_shap_handles_list_and_3d_array_and_real_model(self):
+        import numpy as np
+        from unittest.mock import MagicMock, patch
+        from detection.core_ml.inference import classifier
+
+        classifier.load()
+        sample = {
+            col: float(idx + 1)
+            for idx, col in enumerate(classifier.required_feature_columns)
+        }
+        n_feat = len(classifier.required_feature_columns)
+        fake_proba = np.array([[0.05, 0.90, 0.01, 0.01, 0.01, 0.01, 0.01]])
+
+        # Format 1: legacy list of per-class (1, n_features) arrays -> class_idx=1
+        list_sv = [np.zeros((1, n_feat)) for _ in range(7)]
+        list_sv[1][0, 3] = 0.77
+        mock_exp_list = MagicMock()
+        mock_exp_list.shap_values.return_value = list_sv
+
+        orig_exp = classifier._explainer
+        try:
+            classifier._explainer = mock_exp_list
+            with patch.object(classifier._model, "predict_proba", return_value=fake_proba):
+                out_list = classifier.explain(sample, top_n=5)
+            self.assertEqual(len(out_list), 5)
+            self.assertEqual(out_list[0]["feature"], classifier.required_feature_columns[3])
+            self.assertAlmostEqual(out_list[0]["shap_value"], 0.77, places=4)
+            self.assertEqual(out_list[0]["direction"], "increases_risk")
+
+            # Format 2: modern 3D array (1, n_features, n_classes) -> class_idx=1
+            arr3d = np.zeros((1, n_feat, 7))
+            arr3d[0, 5, 1] = -0.66
+            mock_exp_3d = MagicMock()
+            mock_exp_3d.shap_values.return_value = arr3d
+            classifier._explainer = mock_exp_3d
+            with patch.object(classifier._model, "predict_proba", return_value=fake_proba):
+                out_3d = classifier.explain(sample, top_n=5)
+            self.assertEqual(len(out_3d), 5)
+            self.assertEqual(out_3d[0]["feature"], classifier.required_feature_columns[5])
+            self.assertAlmostEqual(out_3d[0]["shap_value"], -0.66, places=4)
+            self.assertEqual(out_3d[0]["direction"], "decreases_risk")
+        finally:
+            classifier._explainer = orig_exp
+
+        # Real suricata16 model + installed shap package
+        real_out = classifier.explain(sample, top_n=6)
+        self.assertEqual(len(real_out), 6)
+        self.assertIn(real_out[0]["direction"], {"increases_risk", "decreases_risk"})
+        self.assertIsInstance(real_out[0]["shap_value"], float)
+
+    def test_on_demand_shap_not_eager_and_cached_on_explain(self):
+        from unittest.mock import patch
+        from django.contrib.auth import get_user_model
+        from rest_framework.test import APIClient
+        from detection.core_ml.inference import classifier
+        from detection.models import MLInferenceLog
+        from detection.tasks import classify_network_event, ensure_shap_explanation
+
+        classifier.load()
+        User = get_user_model()
+        analyst = User.objects.create_user(
+            email="shap_analyst@test.local",
+            password="StrongPass!123",
+            first_name="Shap",
+            last_name="Analyst",
+            role="ANALYST",
+            tenant=self.tenant,
+        )
+        suricata_flow = {
+            "proto": "TCP",
+            "flow": {
+                "duration": 1.25,
+                "pkts_toserver": 10,
+                "pkts_toclient": 8,
+                "bytes_toserver": 1200,
+                "bytes_toclient": 3200,
+            },
+            "tcp": {"fin": False, "syn": True, "rst": False, "psh": True, "ack": True, "urg": False},
+        }
+        event = NetworkEvent.objects.create(
+            tenant=self.tenant,
+            source_ip="198.51.100.99",
+            destination_ip="10.0.0.20",
+            protocol=NetworkEvent.Protocol.TCP,
+            raw_data=suricata_flow,
+            log_hash="",
+            event_source=NetworkEvent.Source.SURICATA,
+        )
+        with patch.object(classifier, "predict", return_value=("DOS_DDOS", 0.92)):
+            classify_network_event(str(event.id))
+
+        log = MLInferenceLog.objects.get(network_event=event)
+        self.assertFalse(log.shap_explanation)  # Not computed eagerly during classification
+        alert = Alert.objects.get(network_event=event)
+
+        api = APIClient()
+        api.force_authenticate(user=analyst)
+        r1 = api.get(f"/api/detection/alerts/{alert.id}/explain/")
+        self.assertEqual(r1.status_code, 200)
+        self.assertTrue(r1.data["shap_available"])
+        self.assertEqual(len(r1.data["explanation"]), 8)
+
+        log.refresh_from_db()
+        self.assertEqual(len(log.shap_explanation), 8)
+
+        # Second request returns saved explanation without calling classifier.explain()
+        with patch.object(classifier, "explain", side_effect=AssertionError("should not recompute")):
+            r2 = api.get(f"/api/detection/alerts/{alert.id}/explain/")
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r2.data["explanation"], r1.data["explanation"])
+            self.assertEqual(ensure_shap_explanation(log), r1.data["explanation"])

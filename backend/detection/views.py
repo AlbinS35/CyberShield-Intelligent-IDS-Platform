@@ -90,20 +90,9 @@ class AlertViewSet(viewsets.ModelViewSet):
         if alert.network_event:
             log_entry = alert.network_event.mlinferencelog_set.order_by("-inferred_at").first()
 
-        explanation = []
-        if log_entry and log_entry.shap_explanation:
-            explanation = log_entry.shap_explanation
-
-        # 1. On-demand calculation if features exist but Celery was delayed/offline
-        if not explanation and log_entry and log_entry.input_features:
-            from .core_ml.inference import classifier
-            try:
-                explanation = classifier.explain(log_entry.input_features, top_n=8)
-                if explanation:
-                    log_entry.shap_explanation = explanation
-                    log_entry.save(update_fields=["shap_explanation"])
-            except Exception as exc:
-                logger.warning(f"On-demand SHAP generation failed: {exc}")
+        # On-demand SHAP calculation + persistence (returns cached value on subsequent calls)
+        from .tasks import ensure_shap_explanation
+        explanation = ensure_shap_explanation(log_entry, top_n=8)
 
         shap_available = bool(explanation)
         pred = log_entry.prediction if log_entry else (alert.attack_type or "UNSCORED")

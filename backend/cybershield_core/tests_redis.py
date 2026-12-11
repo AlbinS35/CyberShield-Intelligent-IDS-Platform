@@ -29,6 +29,32 @@ class RedisOutageResilienceTest(SimpleTestCase):
         self.assertEqual(val2, [3])
         self.assertEqual(len(cm.output), 1)
 
+    def test_circuit_breaker_skips_redis_for_30s_after_failure_then_retries(self):
+        from cybershield_core import cache_backend
+        from django.core.cache.backends.redis import RedisCache
+
+        backend = cache_backend.ResilientRedisCache("redis://unresolvable.invalid:6379/0", {})
+        cache_backend._LAST_ERROR_LOG_MONO = 0.0
+        now = [100.0]
+
+        with patch.object(cache_backend.time, "monotonic", side_effect=lambda: now[0]):
+            with patch.object(RedisCache, "get", side_effect=RedisConnectionError("down")) as mock_get:
+                # Call 1 trips the 30s circuit
+                self.assertEqual(backend.get("k", "dflt"), "dflt")
+                self.assertEqual(mock_get.call_count, 1)
+
+                # Subsequent calls within 30s skip Redis entirely
+                now[0] = 110.0
+                backend.set("k", "cached_val", timeout=30)
+                self.assertEqual(backend.get("k", "dflt"), "cached_val")
+                self.assertEqual(mock_get.call_count, 1)
+
+            # After 30s elapse, Redis is retried cleanly
+            now[0] = 131.0
+            with patch.object(RedisCache, "get", return_value="from_redis") as mock_get2:
+                self.assertEqual(backend.get("k", "dflt"), "from_redis")
+                self.assertEqual(mock_get2.call_count, 1)
+
     def test_broadcast_alert_times_out_and_logs_max_once_per_minute(self):
         from detection import tasks as det_tasks
 

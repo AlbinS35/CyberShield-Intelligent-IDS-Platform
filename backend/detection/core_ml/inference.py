@@ -433,7 +433,7 @@ class IntrusionClassifier:
         try:
             import shap
 
-            # Build SHAP explainer once; cache on instance
+            # Build SHAP explainer once; cache per process
             if self._explainer is None:
                 self._explainer = shap.TreeExplainer(
                     self._model,
@@ -441,11 +441,11 @@ class IntrusionClassifier:
                 )
                 logger.info(f"[ML] SHAP TreeExplainer initialised for {self._dataset_src} model")
 
-            vector = self._build_feature_vector(features)
+            normalized = self._normalize_feature_keys(features)
+            vector = self._build_feature_vector(normalized)
             if self._scaler:
                 vector = self._scaler.transform(vector)
 
-            # shap_values shape: (n_classes, 1, n_features)
             shap_values = self._explainer.shap_values(vector)
 
             # Use the class with highest probability (same as predict)
@@ -453,10 +453,17 @@ class IntrusionClassifier:
             class_idx = int(np.argmax(proba))
 
             if isinstance(shap_values, list):
-                # Multi-class output: list of arrays per class
-                sv = shap_values[class_idx][0]
+                # Legacy SHAP multi-class output: list of (n_samples, n_features) arrays
+                sv = np.asarray(shap_values[class_idx])[0]
             else:
-                sv = shap_values[0]
+                arr = np.asarray(shap_values)
+                if arr.ndim == 3:
+                    # Modern SHAP (>=0.45) multi-class output: (n_samples, n_features, n_classes)
+                    sv = arr[0, :, class_idx]
+                elif arr.ndim == 2:
+                    sv = arr[0]
+                else:
+                    sv = arr.reshape(-1)
 
             # Build ranked explanation
             ranked_indices = np.argsort(np.abs(sv))[::-1][:top_n]
@@ -464,9 +471,10 @@ class IntrusionClassifier:
             for idx in ranked_indices:
                 feat_name = self._feature_cols[idx] if idx < len(self._feature_cols) else f"feature_{idx}"
                 shap_val  = float(sv[idx])
+                raw_val = normalized.get(feat_name, 0.0)
                 explanation.append({
                     "feature":    feat_name,
-                    "value":      float(features.get(feat_name, 0.0)),
+                    "value":      float(0.0 if raw_val is None else raw_val),
                     "shap_value": round(shap_val, 5),
                     "direction":  "increases_risk" if shap_val > 0 else "decreases_risk",
                 })
