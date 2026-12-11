@@ -125,6 +125,7 @@ class EscalateAlertServiceTest(TestCase):
 
         bundle = case1.evidence_bundle
         self.assertEqual(bundle["suricata_eve_json"], self.eve)
+        self.assertEqual(bundle["shap_status"], "available")
         self.assertIsInstance(bundle["shap_attributions"], list)
         self.assertGreater(len(bundle["shap_attributions"]), 0)
         self.assertEqual(len(bundle["containment_logs"]["ip_blocks"]), 1)
@@ -132,6 +133,12 @@ class EscalateAlertServiceTest(TestCase):
         self.assertGreaterEqual(len(bundle["timeline"]), 2)
         self.assertEqual(case1.bundle_sha256, compute_bundle_sha256(bundle))
         self.assertEqual(len(case1.bundle_sha256), 64)
+
+        # Hash stability for identical alert input
+        from forensics.services import build_evidence_bundle
+        b1 = build_evidence_bundle(self.alert)
+        b2 = build_evidence_bundle(self.alert)
+        self.assertEqual(compute_bundle_sha256(b1), compute_bundle_sha256(b2))
 
         c = CaseComment.objects.create(case=case1, author=self.analyst, body="Initial handoff note.")
         self.assertEqual(case1.comments.count(), 1)
@@ -259,9 +266,10 @@ class CaseEscalationAPITest(TestCase):
         tampered = dict(bundle, alert=dict(bundle["alert"], severity="LOW"))
         self.assertNotEqual(r1.data["bundle_sha256"], compute_bundle_sha256(tampered))
 
-        # Unscored alert without network_event also escalates cleanly with [] SHAP
+        # Unscored alert without network_event also escalates cleanly with explicit unavailable marker
         r_no_shap = client_a.post(f"/api/alerts/{self.alert_no_shap.id}/escalate/", {}, format="json")
         self.assertEqual(r_no_shap.status_code, 201)
+        self.assertEqual(r_no_shap.data["evidence_bundle"]["shap_status"], "unavailable")
         self.assertEqual(r_no_shap.data["evidence_bundle"]["shap_attributions"], [])
 
         # Case detail & comments permission matrix + two-way thread

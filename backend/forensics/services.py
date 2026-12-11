@@ -76,11 +76,14 @@ def build_evidence_bundle(
     suricata_eve_json = net_ev.raw_data if net_ev is not None else None
 
     shap_attributions: List[Dict[str, Any]] = []
+    shap_status = "unavailable"
     log_entry = None
     if net_ev is not None:
         log_entry = MLInferenceLog.objects.filter(network_event=net_ev).order_by("-inferred_at").first()
         if log_entry is not None:
             shap_attributions = ensure_shap_explanation(log_entry, top_n=8) or []
+            if shap_attributions:
+                shap_status = "available"
 
     src_ip = alert.source_ip or (net_ev.source_ip if net_ev is not None else None)
 
@@ -210,6 +213,7 @@ def build_evidence_bundle(
             if net_ev is not None
             else None
         ),
+        "shap_status": shap_status,
         "shap_attributions": shap_attributions,
         "containment_logs": {
             "ip_blocks": ip_blocks_data,
