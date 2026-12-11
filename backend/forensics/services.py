@@ -343,7 +343,7 @@ def seal_tenant_merkle_batch(tenant_id, anchorer=None) -> Optional[MerkleBatch]:
         after_seq = last_batch.last_chain_seq if last_batch else 0
         next_seq = (last_batch.batch_seq + 1) if last_batch else 1
 
-        events = list(
+        raw_events = list(
             NetworkEvent.objects.filter(
                 tenant=tenant,
                 chain_seq__isnull=False,
@@ -353,6 +353,16 @@ def seal_tenant_merkle_batch(tenant_id, anchorer=None) -> Optional[MerkleBatch]:
             .order_by("chain_seq")
             .values("chain_seq", "log_hash")
         )
+        # Stop at the first missing chain_seq gap so batches remain strictly contiguous
+        expected_seq = after_seq + 1
+        events = []
+        for ev in raw_events:
+            seq = int(ev["chain_seq"])
+            if seq != expected_seq:
+                break
+            events.append(ev)
+            expected_seq += 1
+
         if not events:
             return None
 
@@ -407,6 +417,38 @@ def retry_pending_anchors(tenant_filter: Optional[str] = None, anchorer=None) ->
             if res.anchor_proof:
                 updated += 1
     return updated
+
+
+def upgrade_pending_batches(tenant_filter: Optional[str] = None, anchorer=None) -> int:
+    """Upgrade PENDING OTS batches that have a stored calendar proof toward CONFIRMED."""
+    active_anchorer = anchorer or get_anchorer()
+    if active_anchorer.anchor_type == "none":
+        return 0
+    qs = (
+        MerkleBatch.objects.filter(
+            anchor_type=active_anchorer.anchor_type,
+            anchor_status=MerkleBatch.AnchorStatus.PENDING,
+        )
+        .exclude(anchor_proof="")
+        .order_by("created_at")
+    )
+    if tenant_filter:
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(tenant_filter))
+            qs = qs.filter(models.Q(tenant_id=tenant_filter) | models.Q(tenant__slug=tenant_filter))
+        except ValueError:
+            qs = qs.filter(tenant__slug=tenant_filter)
+
+    confirmed = 0
+    for batch in qs:
+        res = active_anchorer.upgrade(batch.root_hex, batch.anchor_proof)
+        if res is not None and res.anchor_status == MerkleBatch.AnchorStatus.CONFIRMED:
+            batch.anchor_status = res.anchor_status
+            batch.anchor_proof = res.anchor_proof
+            batch.save(update_fields=["anchor_status", "anchor_proof"])
+            confirmed += 1
+    return confirmed
 
 
 def seal_all_tenants_merkle_batches(tenant_filter: Optional[str] = None) -> List[MerkleBatch]:

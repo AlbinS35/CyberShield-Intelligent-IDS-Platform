@@ -366,6 +366,41 @@ class MerkleBatchSealingTest(TestCase):
         self.assertEqual((b2.first_chain_seq, b2.last_chain_seq, b2.leaf_count), (3, 3, 1))
         self.assertEqual(b2.root_hex, build_tree([e3.log_hash]).root)
 
+    def test_seal_merkle_batches_stops_at_first_chain_seq_gap(self):
+        from forensics.models import MerkleBatch
+        from forensics.services import seal_tenant_merkle_batch
+
+        NetworkEvent.objects.create(
+            tenant=self.t2, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 1}, log_hash="1" * 64, chain_seq=1,
+        )
+        NetworkEvent.objects.create(
+            tenant=self.t2, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 2}, log_hash="2" * 64, chain_seq=2,
+        )
+        # Gap at chain_seq=3; seq=4 already exists
+        NetworkEvent.objects.create(
+            tenant=self.t2, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 4}, log_hash="4" * 64, chain_seq=4,
+        )
+
+        b1 = seal_tenant_merkle_batch(self.t2.id)
+        self.assertIsNotNone(b1)
+        self.assertEqual((b1.first_chain_seq, b1.last_chain_seq, b1.leaf_count), (1, 2, 2))
+
+        # Subsequent call stops immediately at missing seq=3 and returns None
+        self.assertIsNone(seal_tenant_merkle_batch(self.t2.id))
+
+        # Backfilling seq=3 unblocks contiguous batching of 3..4
+        NetworkEvent.objects.create(
+            tenant=self.t2, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 3}, log_hash="3" * 64, chain_seq=3,
+        )
+        b2 = seal_tenant_merkle_batch(self.t2.id)
+        self.assertIsNotNone(b2)
+        self.assertEqual((b2.first_chain_seq, b2.last_chain_seq, b2.leaf_count), (3, 4, 2))
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t2).count(), 2)
+
 
 class MerkleAnchoringTest(TestCase):
     def setUp(self):
@@ -377,19 +412,38 @@ class MerkleAnchoringTest(TestCase):
 
     def test_null_anchorer_default_and_opentimestamps_mocked_success_and_retry(self):
         import base64
+        import hashlib
         import json
         import requests
         from unittest.mock import MagicMock
         from django.test import override_settings
-        from forensics.anchoring import NullAnchorer, OpenTimestampsAnchorer, get_anchorer
+        from forensics.anchoring import (
+            OTS_BITCOIN_ATTESTATION_TAG,
+            OTS_PENDING_ATTESTATION_TAG,
+            NullAnchorer,
+            OpenTimestampsAnchorer,
+            get_anchorer,
+            parse_ots_header,
+        )
         from forensics.models import MerkleBatch
-        from forensics.services import retry_pending_anchors, seal_tenant_merkle_batch
+        from forensics.services import retry_pending_anchors, seal_tenant_merkle_batch, upgrade_pending_batches
 
         self.assertIsInstance(get_anchorer(), NullAnchorer)
         b_local = seal_tenant_merkle_batch(self.tenant.id)
         self.assertEqual(b_local.anchor_type, "none")
         self.assertEqual(b_local.anchor_status, MerkleBatch.AnchorStatus.LOCAL)
         self.assertEqual(b_local.anchor_proof, "")
+
+        # Minimal realistic calendar fragment: OpAppend(\xaa) + OpSHA256 + PendingAttestation(uri)
+        cal_uri = b"https://a.pool.opentimestamps.org"
+        pending_payload = bytes([len(cal_uri)]) + cal_uri
+        fragment = (
+            b"\xf0\x01\xaa\x08\x00"
+            + OTS_PENDING_ATTESTATION_TAG
+            + bytes([len(pending_payload)])
+            + pending_payload
+        )
+        btc_att_fragment = b"\x00" + OTS_BITCOIN_ATTESTATION_TAG + b"\x03\xa0\x8d\x0c"
 
         # Add event 2 & switch to opentimestamps -> network timeout falls back safely to PENDING
         NetworkEvent.objects.create(
@@ -404,8 +458,8 @@ class MerkleAnchoringTest(TestCase):
             self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
             self.assertEqual(b_pending.anchor_proof, "")
 
-            # Retry with mocked HTTP 200 stores OTS proof without network
-            fake_resp = MagicMock(status_code=200, content=b"\x00OpenTimestampsProof")
+            # Retry with mocked HTTP 200 stores valid .ots header + digest + fragment
+            fake_resp = MagicMock(status_code=200, content=fragment)
             with patch("forensics.anchoring.requests.post", return_value=fake_resp) as mock_post:
                 retried = retry_pending_anchors(tenant_filter=self.tenant.slug)
             self.assertEqual(retried, 1)
@@ -413,7 +467,31 @@ class MerkleAnchoringTest(TestCase):
             b_pending.refresh_from_db()
             self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
             decoded = json.loads(b_pending.anchor_proof)
-            self.assertEqual(base64.b64decode(decoded["ots_b64"]), b"\x00OpenTimestampsProof")
+            ots_bytes = base64.b64decode(decoded["ots_b64"])
+            parsed_digest, parsed_frag = parse_ots_header(ots_bytes)
+            self.assertEqual(parsed_digest, bytes.fromhex(b_pending.root_hex))
+            self.assertEqual(parsed_frag, fragment)
+
+            expected_commitment = hashlib.sha256(parsed_digest + b"\xaa").hexdigest()
+
+            # Upgrade still pending when calendar returns 404
+            with patch("forensics.anchoring.requests.get", return_value=MagicMock(status_code=404, content=b"")):
+                self.assertEqual(upgrade_pending_batches(tenant_filter=self.tenant.slug), 0)
+            b_pending.refresh_from_db()
+            self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.PENDING)
+
+            # Upgrade transitions to CONFIRMED once Bitcoin attestation returns 200
+            with patch(
+                "forensics.anchoring.requests.get",
+                return_value=MagicMock(status_code=200, content=btc_att_fragment),
+            ) as mock_get:
+                upgraded = upgrade_pending_batches(tenant_filter=self.tenant.slug)
+            self.assertEqual(upgraded, 1)
+            self.assertIn(expected_commitment, mock_get.call_args.args[0])
+            b_pending.refresh_from_db()
+            self.assertEqual(b_pending.anchor_status, MerkleBatch.AnchorStatus.CONFIRMED)
+            up_ots = base64.b64decode(json.loads(b_pending.anchor_proof)["ots_b64"])
+            self.assertIn(OTS_BITCOIN_ATTESTATION_TAG, up_ots)
 
 
 class MerkleProofAPITest(TestCase):
