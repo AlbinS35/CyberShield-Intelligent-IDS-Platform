@@ -3,24 +3,34 @@ Forensics Serializers
 """
 
 from rest_framework import serializers
-from .models import ForensicCase, Evidence, CaseTimeline, ChainOfCustody
+from .models import ForensicCase, Evidence, CaseTimeline, ChainOfCustody, CaseComment
 
 
 class ForensicCaseSerializer(serializers.ModelSerializer):
     evidence_count = serializers.SerializerMethodField()
     timeline_count = serializers.SerializerMethodField()
+    comments_count = serializers.SerializerMethodField()
     lead_investigator_name = serializers.SerializerMethodField()
+    escalated_by_name = serializers.SerializerMethodField()
+    assigned_to_name = serializers.SerializerMethodField()
 
     class Meta:
         model = ForensicCase
         fields = [
             "id", "case_number", "title", "description", "status", "classification",
-            "related_incident", "lead_investigator", "lead_investigator_name",
+            "alert", "related_incident",
+            "escalated_by", "escalated_by_name",
+            "assigned_to", "assigned_to_name",
+            "lead_investigator", "lead_investigator_name",
             "attack_vector", "affected_systems", "legal_hold",
-            "evidence_count", "timeline_count",
+            "evidence_bundle", "bundle_sha256",
+            "evidence_count", "timeline_count", "comments_count",
             "created_at", "updated_at", "closed_at",
         ]
-        read_only_fields = ["id", "case_number", "created_at", "updated_at"]
+        read_only_fields = [
+            "id", "case_number", "alert", "escalated_by",
+            "evidence_bundle", "bundle_sha256", "created_at", "updated_at",
+        ]
         extra_kwargs = {
             "description": {"required": False, "allow_blank": True},
         }
@@ -37,8 +47,17 @@ class ForensicCaseSerializer(serializers.ModelSerializer):
     def get_timeline_count(self, obj):
         return obj.timeline_events.count()
 
+    def get_comments_count(self, obj):
+        return obj.comments.count()
+
     def get_lead_investigator_name(self, obj):
         return obj.lead_investigator.get_full_name() if obj.lead_investigator else None
+
+    def get_escalated_by_name(self, obj):
+        return obj.escalated_by.get_full_name() if obj.escalated_by else None
+
+    def get_assigned_to_name(self, obj):
+        return obj.assigned_to.get_full_name() if obj.assigned_to else None
 
 
 class EvidenceSerializer(serializers.ModelSerializer):
@@ -137,3 +156,19 @@ class ChainOfCustodySerializer(serializers.ModelSerializer):
 
     def get_performed_by_name(self, obj):
         return obj.performed_by.get_full_name() if obj.performed_by else None
+
+
+class CaseCommentSerializer(serializers.ModelSerializer):
+    author_name = serializers.SerializerMethodField()
+    author_role = serializers.CharField(source="author.role", read_only=True)
+    body = serializers.CharField(allow_blank=False, trim_whitespace=True)
+
+    class Meta:
+        model = CaseComment
+        fields = ["id", "case", "author", "author_name", "author_role", "body", "created_at"]
+        read_only_fields = ["id", "case", "author", "created_at"]
+
+    def get_author_name(self, obj):
+        if not obj.author:
+            return None
+        return obj.author.get_full_name() or obj.author.email

@@ -4,16 +4,54 @@ Case management, evidence upload with SHA-256 hashing,
 timeline reconstruction, and chain-of-custody tracking.
 """
 
+from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, generics, permissions, status, parsers
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from .models import ForensicCase, Evidence, CaseTimeline, ChainOfCustody
+from .models import ForensicCase, Evidence, CaseTimeline, ChainOfCustody, CaseComment
 from .serializers import (
     ForensicCaseSerializer, EvidenceSerializer, EvidenceUploadSerializer,
-    CaseTimelineSerializer, ChainOfCustodySerializer,
+    CaseTimelineSerializer, ChainOfCustodySerializer, CaseCommentSerializer,
 )
-from authentication.permissions import IsInvestigator, IsAnalystOrAbove
+from authentication.permissions import (
+    IsInvestigator,
+    IsAnalystOrAbove,
+    CanEscalateAlert,
+    IsAnalystOrInvestigator,
+)
+
+
+class AlertEscalateToCaseView(APIView):
+    """
+    POST /api/alerts/<id>/escalate/
+    Idempotently escalate a tenant-owned Alert into a ForensicCase with an integrity-sealed bundle.
+    """
+    permission_classes = [permissions.IsAuthenticated, CanEscalateAlert]
+
+    def post(self, request, pk):
+        from authentication.models import User
+        from detection.models import Alert
+        from .services import escalate_alert
+
+        alert = get_object_or_404(Alert, id=pk, tenant=request.user.tenant)
+        assigned_to = None
+        assigned_to_id = request.data.get("assigned_to") or request.data.get("assigned_to_id")
+        if assigned_to_id:
+            assigned_to = User.objects.filter(id=assigned_to_id, tenant=request.user.tenant).first()
+            if assigned_to is None:
+                return Response(
+                    {"detail": "Invalid assigned_to user for this tenant."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+        existed = ForensicCase.objects.filter(alert=alert).exists()
+        case = escalate_alert(alert, request.user, assigned_to=assigned_to)
+        return Response(
+            ForensicCaseSerializer(case).data,
+            status=status.HTTP_200_OK if existed else status.HTTP_201_CREATED,
+        )
 
 
 class ForensicCaseViewSet(viewsets.ModelViewSet):
@@ -31,10 +69,12 @@ class ForensicCaseViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         tenant = getattr(self.request.user, "tenant", None)
-        qs = ForensicCase.objects.select_related("lead_investigator", "related_incident")
-        if tenant:
-            return qs.filter(tenant=tenant)
-        return qs.all()
+        if not tenant:
+            return ForensicCase.objects.none()
+        return (
+            ForensicCase.objects.filter(tenant=tenant)
+            .select_related("lead_investigator", "related_incident", "escalated_by", "assigned_to", "alert")
+        )
 
     def perform_create(self, serializer):
         tenant = getattr(self.request.user, "tenant", None)
@@ -181,6 +221,31 @@ class ForensicCaseViewSet(viewsets.ModelViewSet):
         evidence = Evidence.objects.filter(case=case)
         serializer = EvidenceSerializer(evidence, many=True)
         return Response(serializer.data)
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="comments",
+        permission_classes=[permissions.IsAuthenticated, IsAnalystOrInvestigator],
+    )
+    def comments(self, request, pk=None):
+        """GET/POST /api/forensics/cases/{id}/comments/ (ANALYST & INVESTIGATOR of same tenant only)."""
+        case = self.get_object()
+        if request.method == "GET":
+            qs = case.comments.select_related("author").order_by("created_at")
+            return Response(CaseCommentSerializer(qs, many=True).data)
+
+        serializer = CaseCommentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        comment = serializer.save(case=case, author=request.user)
+        payload = CaseCommentSerializer(comment).data
+        from .services import notify_tenant_ws
+        notify_tenant_ws(
+            case.tenant_id,
+            "case.comment",
+            {"comment": payload, "case_id": str(case.id)},
+        )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
 
 class EvidenceViewSet(viewsets.ModelViewSet):

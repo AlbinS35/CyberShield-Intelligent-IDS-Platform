@@ -64,6 +64,20 @@ class AlertConsumer(AsyncWebsocketConsumer):
             "alert": event["alert"],
         }))
 
+    async def case_created(self, event):
+        """Handler for case.created group message — notify tenant dashboards."""
+        await self.send(text_data=json.dumps({
+            "type": "case.created",
+            "case": event["case"],
+        }))
+
+    async def case_comment(self, event):
+        """Handler for case.comment group message — stream comment thread updates."""
+        await self.send(text_data=json.dumps({
+            "type": "case.comment",
+            "comment": event["comment"],
+        }))
+
     @database_sync_to_async
     def _get_authenticated_user(self):
         """Extract and validate JWT token from query string or cookies."""

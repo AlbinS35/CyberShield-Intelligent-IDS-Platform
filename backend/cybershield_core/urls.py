@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authentication.permissions import IsSuperAdmin
+from forensics.views import AlertEscalateToCaseView
 
 from core.urls import (
     core_urlpatterns,
@@ -122,6 +123,7 @@ urlpatterns = [
     path("api/ingestion/", include("ingestion.urls")),
 
     # ─── AI/ML Detection & Incident Management ──────────────────────────────
+    path("api/alerts/<uuid:pk>/escalate/", AlertEscalateToCaseView.as_view(), name="alert-escalate-case"),
     path("api/detection/", include("detection.urls")),
 
     # ─── OpenAPI Documentation ───────────────────────────────────────────────

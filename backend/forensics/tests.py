@@ -136,3 +136,170 @@ class EscalateAlertServiceTest(TestCase):
         c = CaseComment.objects.create(case=case1, author=self.analyst, body="Initial handoff note.")
         self.assertEqual(case1.comments.count(), 1)
         self.assertEqual(c.body, "Initial handoff note.")
+
+
+class CaseEscalationAPITest(TestCase):
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+
+        self.tenant_a = Tenant.objects.create(name="Org Alpha", slug="org-alpha")
+        self.tenant_b = Tenant.objects.create(name="Org Beta", slug="org-beta")
+
+        self.analyst_a = User.objects.create_user(
+            email="analyst_a@alpha.local", password="StrongPass!123",
+            first_name="Alice", last_name="A", role=User.Role.ANALYST, tenant=self.tenant_a,
+        )
+        self.investigator_a = User.objects.create_user(
+            email="inv_a@alpha.local", password="StrongPass!123",
+            first_name="Ivan", last_name="A", role=User.Role.INVESTIGATOR, tenant=self.tenant_a,
+        )
+        self.sysadmin_a = User.objects.create_user(
+            email="admin_a@alpha.local", password="StrongPass!123",
+            first_name="Sys", last_name="A", role=User.Role.SYS_ADMIN, tenant=self.tenant_a,
+        )
+        self.manager_a = User.objects.create_user(
+            email="mgr_a@alpha.local", password="StrongPass!123",
+            first_name="Mgr", last_name="A", role=User.Role.ORG_MANAGER, tenant=self.tenant_a,
+        )
+        self.analyst_b = User.objects.create_user(
+            email="analyst_b@beta.local", password="StrongPass!123",
+            first_name="Bob", last_name="B", role=User.Role.ANALYST, tenant=self.tenant_b,
+        )
+        self.investigator_b = User.objects.create_user(
+            email="inv_b@beta.local", password="StrongPass!123",
+            first_name="Ivy", last_name="B", role=User.Role.INVESTIGATOR, tenant=self.tenant_b,
+        )
+
+        self.eve = {"event_type": "alert", "proto": "TCP", "alert": {"signature": "ET SCAN Nmap", "severity": 2}}
+        self.ev_a = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="198.51.100.42", destination_ip="10.0.1.9",
+            protocol=NetworkEvent.Protocol.TCP, event_source=NetworkEvent.Source.SURICATA,
+            raw_data=self.eve, ml_classification="DOS_DDOS", ml_confidence=0.91, log_hash="b" * 64,
+        )
+        # Old out-of-window event (>48h prior) must be excluded from bounded timeline
+        old_ev = NetworkEvent.objects.create(
+            tenant=self.tenant_a, source_ip="198.51.100.42", destination_ip="10.0.1.9",
+            protocol=NetworkEvent.Protocol.TCP, event_source=NetworkEvent.Source.SURICATA,
+            raw_data={"old": True}, log_hash="c" * 64,
+        )
+        NetworkEvent.objects.filter(pk=old_ev.pk).update(
+            event_timestamp=timezone.now() - timedelta(days=5)
+        )
+        self.old_ev_id = str(old_ev.id)
+
+        self.alert_a = Alert.objects.create(
+            tenant=self.tenant_a, network_event=self.ev_a, title="DOS Flood A",
+            description="High volume attack", severity=Alert.Severity.HIGH,
+            attack_type=Alert.AttackType.DOS_DDOS, source_ip="198.51.100.42",
+            destination_ip="10.0.1.9", ml_confidence=0.91,
+        )
+        self.alert_no_shap = Alert.objects.create(
+            tenant=self.tenant_a, title="Unscored Alert A", severity=Alert.Severity.MEDIUM,
+            attack_type=Alert.AttackType.UNSCORED, source_ip="198.51.100.43",
+        )
+
+    def test_escalate_permission_matrix_and_tenant_isolation(self):
+        from rest_framework.test import APIClient
+
+        url = f"/api/alerts/{self.alert_a.id}/escalate/"
+        anon = APIClient()
+        self.assertEqual(anon.post(url, {}, format="json").status_code, 401)
+
+        inv = APIClient()
+        inv.force_authenticate(user=self.investigator_a)
+        self.assertEqual(inv.post(url, {}, format="json").status_code, 403)
+
+        # Cross-tenant analyst cannot escalate tenant A's alert
+        cross = APIClient()
+        cross.force_authenticate(user=self.analyst_b)
+        self.assertEqual(cross.post(url, {}, format="json").status_code, 404)
+
+        # SYS_ADMIN and ORG_MANAGER ("ANALYST or above") can escalate
+        for role_user in (self.sysadmin_a, self.manager_a):
+            c = APIClient()
+            c.force_authenticate(user=role_user)
+            r = c.post(url, {}, format="json")
+            self.assertIn(r.status_code, (200, 201))
+
+    def test_idempotency_bundle_contents_hash_stability_comments_and_ws(self):
+        from unittest.mock import AsyncMock, MagicMock
+        from rest_framework.test import APIClient
+
+        client_a = APIClient()
+        client_a.force_authenticate(user=self.analyst_a)
+        url = f"/api/alerts/{self.alert_a.id}/escalate/"
+
+        # Mock working channel layer to verify group notifications
+        fake_layer = MagicMock()
+        fake_layer.group_send = AsyncMock()
+        with patch("channels.layers.get_channel_layer", return_value=fake_layer):
+            r1 = client_a.post(url, {"assigned_to": str(self.investigator_a.id)}, format="json")
+            self.assertEqual(r1.status_code, 201)
+            self.assertGreaterEqual(fake_layer.group_send.await_count, 1)
+            grp, msg = fake_layer.group_send.await_args.args
+            self.assertEqual(grp, f"alerts_{self.tenant_a.id}")
+            self.assertEqual(msg["type"], "case.created")
+
+        # Repeat escalation with WS failing -> idempotent 200, same case ID, no crash
+        with patch("channels.layers.get_channel_layer", side_effect=RuntimeError("ws down")):
+            r2 = client_a.post(url, {}, format="json")
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r1.data["id"], r2.data["id"])
+        self.assertEqual(ForensicCase.objects.filter(alert=self.alert_a).count(), 1)
+
+        case_id = r1.data["id"]
+        bundle = r1.data["evidence_bundle"]
+        self.assertEqual(bundle["suricata_eve_json"], self.eve)
+        self.assertEqual(bundle["shap_attributions"], [])  # no MLInferenceLog -> [] (no mock)
+        self.assertNotIn(self.old_ev_id, [item["id"] for item in bundle["timeline"]])
+        self.assertEqual(r1.data["bundle_sha256"], compute_bundle_sha256(bundle))
+
+        # Tampering bundle breaks SHA-256 verification
+        tampered = dict(bundle, alert=dict(bundle["alert"], severity="LOW"))
+        self.assertNotEqual(r1.data["bundle_sha256"], compute_bundle_sha256(tampered))
+
+        # Unscored alert without network_event also escalates cleanly with [] SHAP
+        r_no_shap = client_a.post(f"/api/alerts/{self.alert_no_shap.id}/escalate/", {}, format="json")
+        self.assertEqual(r_no_shap.status_code, 201)
+        self.assertEqual(r_no_shap.data["evidence_bundle"]["shap_attributions"], [])
+
+        # Case detail & comments permission matrix + two-way thread
+        detail_url = f"/api/forensics/cases/{case_id}/"
+        comments_url = f"/api/forensics/cases/{case_id}/comments/"
+
+        # Tenant B analyst/investigator blocked (404)
+        for user_b in (self.analyst_b, self.investigator_b):
+            cb = APIClient()
+            cb.force_authenticate(user=user_b)
+            self.assertEqual(cb.get(detail_url).status_code, 404)
+            self.assertEqual(cb.get(comments_url).status_code, 404)
+            self.assertEqual(cb.post(comments_url, {"body": "nope"}, format="json").status_code, 404)
+
+        # SYS_ADMIN & ORG_MANAGER of same tenant cannot read/post comments (403)
+        for non_ci in (self.sysadmin_a, self.manager_a):
+            c_other = APIClient()
+            c_other.force_authenticate(user=non_ci)
+            self.assertEqual(c_other.get(comments_url).status_code, 403)
+            self.assertEqual(c_other.post(comments_url, {"body": "blocked"}, format="json").status_code, 403)
+
+        # Analyst posts comment (with WS failure!) & Investigator replies -> two-way thread
+        with patch("channels.layers.get_channel_layer", side_effect=TimeoutError("ws timeout")):
+            c1 = client_a.post(comments_url, {"body": "Captured flood packets."}, format="json")
+        self.assertEqual(c1.status_code, 201)
+
+        inv_a = APIClient()
+        inv_a.force_authenticate(user=self.investigator_a)
+        self.assertEqual(inv_a.get(detail_url).status_code, 200)
+        with patch("channels.layers.get_channel_layer", return_value=fake_layer):
+            c2 = inv_a.post(comments_url, {"body": "Confirmed SYN flood in timeline."}, format="json")
+        self.assertEqual(c2.status_code, 201)
+        self.assertEqual(fake_layer.group_send.await_args.args[1]["type"], "case.comment")
+
+        thread = inv_a.get(comments_url)
+        self.assertEqual(thread.status_code, 200)
+        self.assertEqual([item["body"] for item in thread.data], [
+            "Captured flood packets.",
+            "Confirmed SYN flood in timeline.",
+        ])
+        self.assertEqual([item["author_role"] for item in thread.data], ["ANALYST", "INVESTIGATOR"])

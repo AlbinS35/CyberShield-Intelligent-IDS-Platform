@@ -51,3 +51,23 @@ class IsAnalystOrAbove(TenantScopedPermission):
     """Any authenticated tenant user can access."""
     def has_permission(self, request, view):
         return super().has_permission(request, view)
+
+
+class CanEscalateAlert(TenantScopedPermission):
+    """ANALYST, SYS_ADMIN, ORG_MANAGER, or SUPER_ADMIN of a tenant may escalate alerts."""
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and request.user.role in (
+            User.Role.ANALYST,
+            User.Role.SYS_ADMIN,
+            User.Role.ORG_MANAGER,
+            User.Role.SUPER_ADMIN,
+        )
+
+
+class IsAnalystOrInvestigator(TenantScopedPermission):
+    """Only ANALYST and INVESTIGATOR users within the same tenant may access case threads."""
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and request.user.role in (
+            User.Role.ANALYST,
+            User.Role.INVESTIGATOR,
+        )
