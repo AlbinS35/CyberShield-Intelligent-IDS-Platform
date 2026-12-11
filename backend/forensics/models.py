@@ -237,3 +237,40 @@ class CaseComment(models.Model):
 
     def __str__(self):
         return f"Comment on {self.case.case_number} by {self.author_id}"
+
+
+class MerkleBatch(models.Model):
+    """Per-tenant Merkle root sealing sequential log_hash leaves from NetworkEvent.chain_seq."""
+
+    class AnchorStatus(models.TextChoices):
+        LOCAL = "LOCAL", "Local Only"
+        PENDING = "PENDING", "Pending External Anchor"
+        CONFIRMED = "CONFIRMED", "Confirmed"
+        FAILED = "FAILED", "Failed"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="merkle_batches")
+    batch_seq = models.BigIntegerField()
+    root_hex = models.CharField(max_length=64)
+    leaf_count = models.PositiveIntegerField()
+    first_chain_seq = models.BigIntegerField()
+    last_chain_seq = models.BigIntegerField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    anchor_type = models.CharField(max_length=24, default="none")
+    anchor_status = models.CharField(
+        max_length=16, choices=AnchorStatus.choices, default=AnchorStatus.LOCAL
+    )
+    anchor_proof = models.TextField(blank=True, default="")
+
+    class Meta:
+        db_table = "tbl_merkle_batches"
+        ordering = ["tenant", "batch_seq"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["tenant", "batch_seq"],
+                name="uniq_merkle_batch_tenant_seq",
+            )
+        ]
+
+    def __str__(self):
+        return f"MerkleBatch #{self.batch_seq} ({self.first_chain_seq}..{self.last_chain_seq}) [{self.anchor_status}]"

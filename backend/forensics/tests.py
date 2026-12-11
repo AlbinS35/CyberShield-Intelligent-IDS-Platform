@@ -311,3 +311,57 @@ class CaseEscalationAPITest(TestCase):
             "Confirmed SYN flood in timeline.",
         ])
         self.assertEqual([item["author_role"] for item in thread.data], ["ANALYST", "INVESTIGATOR"])
+
+
+class MerkleBatchSealingTest(TestCase):
+    def setUp(self):
+        self.t1 = Tenant.objects.create(name="Merkle Org 1", slug="merkle-org-1")
+        self.t2 = Tenant.objects.create(name="Merkle Org 2", slug="merkle-org-2")
+
+    def test_seal_merkle_batches_ordered_incremental_idempotent_and_skips_empty(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from forensics.merkle import build_tree
+        from forensics.models import MerkleBatch
+        from forensics.tasks import seal_merkle_batches
+
+        # Two sealed events + one unsealed event on t1; none on t2
+        e1 = NetworkEvent.objects.create(
+            tenant=self.t1, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 1}, log_hash="1" * 64, chain_seq=1,
+        )
+        e2 = NetworkEvent.objects.create(
+            tenant=self.t1, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 2}, log_hash="2" * 64, chain_seq=2,
+        )
+        NetworkEvent.objects.create(
+            tenant=self.t1, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": "unsealed"}, log_hash="", chain_seq=None,
+        )
+
+        out = StringIO()
+        call_command("seal_merkle_batches", stdout=out)
+        self.assertIn("sealed batch #1", out.getvalue())
+
+        batches = list(MerkleBatch.objects.filter(tenant=self.t1))
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t2).count(), 0)
+        b1 = batches[0]
+        self.assertEqual((b1.batch_seq, b1.first_chain_seq, b1.last_chain_seq, b1.leaf_count), (1, 1, 2, 2))
+        self.assertEqual(b1.root_hex, build_tree([e1.log_hash, e2.log_hash]).root)
+
+        # Idempotent: repeat call with no new leaves creates nothing
+        res_empty = seal_merkle_batches()
+        self.assertEqual(res_empty, [])
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t1).count(), 1)
+
+        # Add a third sealed event -> batch #2 covers only chain_seq 3..3
+        e3 = NetworkEvent.objects.create(
+            tenant=self.t1, source_ip="10.0.0.1", destination_ip="10.0.0.2",
+            raw_data={"n": 3}, log_hash="3" * 64, chain_seq=3,
+        )
+        res2 = seal_merkle_batches(tenant_id=self.t1.slug)
+        self.assertEqual(len(res2), 1)
+        b2 = MerkleBatch.objects.get(tenant=self.t1, batch_seq=2)
+        self.assertEqual((b2.first_chain_seq, b2.last_chain_seq, b2.leaf_count), (3, 3, 1))
+        self.assertEqual(b2.root_hex, build_tree([e3.log_hash]).root)

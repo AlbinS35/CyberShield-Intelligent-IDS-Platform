@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional
 from django.db import models, transaction
 from django.utils import timezone
 
-from .models import CaseTimeline, ForensicCase
+from .models import CaseTimeline, ForensicCase, MerkleBatch
+from .merkle import build_tree
 
 logger = logging.getLogger("cybershield.forensics.services")
 _WS_NOTIFY_TIMEOUT_SECONDS = 1.5
@@ -313,3 +314,71 @@ def escalate_alert(alert, user, assigned_to=None) -> ForensicCase:
         },
     )
     return case
+
+
+def seal_tenant_merkle_batch(tenant_id) -> Optional[MerkleBatch]:
+    """
+    Create the next MerkleBatch for `tenant_id` covering all sealed, unbatched
+    NetworkEvents ordered by chain_seq. Returns None if no new sealed leaves exist.
+    """
+    from authentication.models import Tenant
+    from ingestion.models import NetworkEvent
+
+    with transaction.atomic():
+        tenant = Tenant.objects.select_for_update().get(pk=tenant_id)
+        last_batch = (
+            MerkleBatch.objects.filter(tenant=tenant)
+            .order_by("-batch_seq")
+            .first()
+        )
+        after_seq = last_batch.last_chain_seq if last_batch else 0
+        next_seq = (last_batch.batch_seq + 1) if last_batch else 1
+
+        events = list(
+            NetworkEvent.objects.filter(
+                tenant=tenant,
+                chain_seq__isnull=False,
+                chain_seq__gt=after_seq,
+            )
+            .exclude(log_hash="")
+            .order_by("chain_seq")
+            .values("chain_seq", "log_hash")
+        )
+        if not events:
+            return None
+
+        leaves = [ev["log_hash"] for ev in events]
+        tree = build_tree(leaves)
+        batch = MerkleBatch.objects.create(
+            tenant=tenant,
+            batch_seq=next_seq,
+            root_hex=tree.root,
+            leaf_count=len(leaves),
+            first_chain_seq=int(events[0]["chain_seq"]),
+            last_chain_seq=int(events[-1]["chain_seq"]),
+            anchor_type="none",
+            anchor_status=MerkleBatch.AnchorStatus.LOCAL,
+            anchor_proof="",
+        )
+        return batch
+
+
+def seal_all_tenants_merkle_batches(tenant_filter: Optional[str] = None) -> List[MerkleBatch]:
+    """Seal new Merkle batches across all tenants (or one filtered by ID/slug)."""
+    from authentication.models import Tenant
+
+    qs = Tenant.objects.all().order_by("id")
+    if tenant_filter:
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(tenant_filter))
+            qs = qs.filter(models.Q(id=tenant_filter) | models.Q(slug=tenant_filter))
+        except ValueError:
+            qs = qs.filter(slug=tenant_filter)
+
+    created: List[MerkleBatch] = []
+    for t in qs:
+        batch = seal_tenant_merkle_batch(t.id)
+        if batch is not None:
+            created.append(batch)
+    return created
