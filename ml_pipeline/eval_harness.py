@@ -575,7 +575,10 @@ def run_evaluation(
     gap_dropped_all = 0
 
     for csv_file in csv_files:
-        raw_df = pd.read_csv(csv_file, low_memory=False)
+        try:
+            raw_df = pd.read_csv(csv_file, low_memory=False)
+        except UnicodeDecodeError:
+            raw_df = pd.read_csv(csv_file, low_memory=False, encoding="cp1252")
         clean_df, st = clean_day_dataframe(
             raw_df,
             cic20_cols,
