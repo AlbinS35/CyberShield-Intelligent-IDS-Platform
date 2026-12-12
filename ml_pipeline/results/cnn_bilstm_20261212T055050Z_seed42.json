@@ -1,0 +1,168 @@
+{
+  "run_id": "cnn_bilstm_20261212T055050Z",
+  "model": "CNNBiLSTM",
+  "device": "cpu",
+  "seed": 42,
+  "epochs_requested": 2,
+  "best_epoch": 2,
+  "best_val_macro_f1": 0.74575,
+  "use_class_weights": false,
+  "smote_enabled": true,
+  "smote_target": 5000,
+  "subsample_frac": 0.05,
+  "threads": 4,
+  "split_counts": {
+    "train_real_windows": 67141,
+    "train_smote_windows": 23589,
+    "train_total_windows": 90730,
+    "val_windows": 9496,
+    "test_windows": 18994
+  },
+  "timing_seconds": {
+    "data_prep": 95.6,
+    "training_and_val": 25.55,
+    "total": 126.63
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.47456,
+      "val_macro_f1": 0.709816
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.06935,
+      "val_macro_f1": 0.74575
+    }
+  ],
+  "test_metrics": {
+    "macro_f1": 0.842047,
+    "macro_f1_support_ge_50": 0.842047,
+    "macro_f1_all_supported": 0.628843,
+    "excluded_lt_50": [
+      "Bot",
+      "Infiltration/Heartbleed/Other"
+    ],
+    "fpr": 0.023326,
+    "fpr_per_100k_benign": 2332.6,
+    "benign_total": 14919,
+    "benign_wrongly_flagged": 348,
+    "per_class": {
+      "Benign": {
+        "precision": 0.997535,
+        "recall": 0.976674,
+        "f1": 0.986995,
+        "support": 14919,
+        "included_ge_50": true
+      },
+      "DoS/DDoS": {
+        "precision": 0.949826,
+        "recall": 0.998173,
+        "f1": 0.9734,
+        "support": 3831,
+        "included_ge_50": true
+      },
+      "PortScan": {
+        "precision": 0.561644,
+        "recall": 0.585714,
+        "f1": 0.573427,
+        "support": 70,
+        "included_ge_50": true
+      },
+      "BruteForce": {
+        "precision": 0.910891,
+        "recall": 0.978723,
+        "f1": 0.94359,
+        "support": 94,
+        "included_ge_50": true
+      },
+      "WebAttack": {
+        "precision": 0.592593,
+        "recall": 0.96,
+        "f1": 0.732824,
+        "support": 50,
+        "included_ge_50": true
+      },
+      "Bot": {
+        "precision": 0.043011,
+        "recall": 0.148148,
+        "f1": 0.066667,
+        "support": 27,
+        "included_ge_50": false
+      },
+      "Infiltration/Heartbleed/Other": {
+        "precision": 0.076923,
+        "recall": 0.333333,
+        "f1": 0.125,
+        "support": 3,
+        "included_ge_50": false
+      }
+    },
+    "confusion_matrix": [
+      [
+        14571,
+        178,
+        31,
+        7,
+        32,
+        88,
+        12
+      ],
+      [
+        7,
+        3824,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      [
+        4,
+        24,
+        41,
+        0,
+        1,
+        0,
+        0
+      ],
+      [
+        2,
+        0,
+        0,
+        92,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        1,
+        0,
+        48,
+        1,
+        0
+      ],
+      [
+        21,
+        0,
+        0,
+        2,
+        0,
+        4,
+        0
+      ],
+      [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ]
+    ]
+  },
+  "weights_path": "C:\\Users\\Lenovo\\OneDrive\\Desktop\\Cybershield\\CyberShield-Intelligent-IDS-Platform\\ml_pipeline\\results\\artifacts\\cnn_bilstm_20261212T055050Z_seed42.pt"
+}
