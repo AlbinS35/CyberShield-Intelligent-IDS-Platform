@@ -1,0 +1,66 @@
+{
+  "exported_at_utc": "2026-12-12T10:20:21Z",
+  "source_run_id": "cnn_bilstm_20261212T062451Z",
+  "source_seed": 43,
+  "source_best_epoch": 13,
+  "selection_criterion": "highest_val_macro_f1",
+  "source_val_macro_f1": 0.813977,
+  "onnx_file": "cnn_bilstm_seed43.onnx",
+  "onnx_sha256": "fdbf23ee3ae8b38b83a6ea129cb57d7ac203bbe5219e606ee9f83dc2e69f439f",
+  "onnx_size_bytes": 335556,
+  "onnx_size_kb": 327.69,
+  "opset_version": 17,
+  "dynamic_axes": {
+    "window": [
+      0
+    ],
+    "mask": [
+      0
+    ],
+    "logits": [
+      0
+    ]
+  },
+  "window_size": 10,
+  "feature_columns": [
+    "Flow Duration",
+    "Total Fwd Packets",
+    "Total Backward Packets",
+    "Total Length of Fwd Packets",
+    "Total Length of Bwd Packets",
+    "Fwd Packet Length Mean",
+    "Bwd Packet Length Mean",
+    "Flow Bytes/s",
+    "Flow Packets/s",
+    "FIN Flag Count",
+    "SYN Flag Count",
+    "RST Flag Count",
+    "PSH Flag Count",
+    "ACK Flag Count",
+    "URG Flag Count",
+    "Down/Up Ratio"
+  ],
+  "class_names": [
+    "Benign",
+    "DoS/DDoS",
+    "PortScan",
+    "BruteForce",
+    "WebAttack",
+    "Bot",
+    "Infiltration/Heartbleed/Other"
+  ],
+  "parity": {
+    "windows": 1000,
+    "max_abs_diff": 8.58306884765625e-06,
+    "mean_abs_diff": 9.341133591078687e-07,
+    "argmax_match_rate": 1.0,
+    "passed_lt_1e4": true
+  },
+  "latency_cpu": {
+    "runs": 500,
+    "ort_threads": 1,
+    "single_p50_ms": 0.1807,
+    "single_p95_ms": 0.3428,
+    "single_mean_ms": 0.209
+  }
+}
