@@ -374,6 +374,7 @@ def prepare_sequence_datasets(
         "feature_columns": cols,
         "class_names": list(CIC7_CLASS_NAMES),
         "scaler": scaler,
+        "y_train_all": full_train["label_int"].to_numpy(dtype=np.int64, copy=False),
         "train_ds": train_ds,
         "val_ds": val_ds,
         "test_ds": test_ds,
