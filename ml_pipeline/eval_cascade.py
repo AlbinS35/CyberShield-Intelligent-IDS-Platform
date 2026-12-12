@@ -37,10 +37,49 @@ from eval_harness import CIC7_CLASS_NAMES, apply_capped_smote  # noqa: E402
 from seq_data import LazyHostSequenceDataset, prepare_sequence_datasets  # noqa: E402
 from train_cnn_bilstm import CNNBiLSTM, compute_eval_metrics  # noqa: E402
 
-# Indices in CIC7_CLASS_NAMES eligible for fast-path RF acceptance
+# Indices in CIC7_CLASS_NAMES eligible for fast-path RF acceptance in Policy 1
 DEFAULT_RF_ACCEPT_CLASSES = (0, 1, 3)  # Benign, DoS/DDoS, BruteForce
+DEFAULT_POLICY2_MARGIN = 0.05
 DEFAULT_CASCADE_THRESHOLDS = (0.80, 0.90, 0.95, 0.99)
 DEFAULT_FUSION_WEIGHTS = tuple(round(i * 0.05, 2) for i in range(21))
+ALL_STRATEGY_KEYS = (
+    "A_rf_alone",
+    "B_cnn_alone",
+    "C_cascade_policy1",
+    "D_late_fusion",
+    "E_cascade_policy2",
+)
+
+
+def select_policy2_route_classes(
+    y_val: np.ndarray,
+    y_rf_val_pred: np.ndarray,
+    y_cnn_val_pred: np.ndarray,
+    class_names: Sequence[str] = tuple(CIC7_CLASS_NAMES),
+    margin: float = DEFAULT_POLICY2_MARGIN,
+) -> Tuple[List[int], Dict[str, Any]]:
+    """
+    Cascade Policy 2 routing set R selected on VALIDATION only:
+    include class c iff val_support > 0 and RF val-F1 >= CNN val-F1 - margin.
+    """
+    rf_m = compute_eval_metrics(y_val, y_rf_val_pred, class_names=class_names)
+    cnn_m = compute_eval_metrics(y_val, y_cnn_val_pred, class_names=class_names)
+    r_indices: List[int] = []
+    details: Dict[str, Any] = {}
+    for idx, cname in enumerate(class_names):
+        sup = int(rf_m["per_class"][cname]["support"])
+        rf_f1 = float(rf_m["per_class"][cname]["f1"])
+        cnn_f1 = float(cnn_m["per_class"][cname]["f1"])
+        in_r = (sup > 0) and (rf_f1 >= (cnn_f1 - float(margin)))
+        if in_r:
+            r_indices.append(idx)
+        details[cname] = {
+            "val_support": sup,
+            "rf_val_f1": rf_f1,
+            "cnn_val_f1": cnn_f1,
+            "in_R": in_r,
+        }
+    return r_indices, details
 
 
 def cascade_policy_predict(
@@ -244,6 +283,107 @@ def estimate_mean_latency_ms(
     return round(base + float(cnn_fraction) * float(onnx_ms), 4)
 
 
+def _metrics_from_cm(
+    cm: np.ndarray,
+    macro_eval_indices: Sequence[int],
+    n_classes: int,
+) -> Tuple[float, np.ndarray, float]:
+    tp = np.diag(cm).astype(np.float64)
+    support = cm.sum(axis=1).astype(np.float64)
+    pred_cnt = cm.sum(axis=0).astype(np.float64)
+    denom = pred_cnt + support
+    f1 = np.where(denom > 0.0, (2.0 * tp) / np.maximum(denom, 1.0), 0.0)
+    if macro_eval_indices:
+        macro_f1 = float(np.mean(f1[list(macro_eval_indices)]))
+    else:
+        pos = support > 0
+        macro_f1 = float(np.mean(f1[pos])) if pos.any() else 0.0
+    benign_tot = float(support[0]) if n_classes > 0 else 0.0
+    benign_fp = (benign_tot - float(cm[0, 0])) if benign_tot > 0.0 else 0.0
+    fpr_100k = (benign_fp / benign_tot) * 100000.0 if benign_tot > 0.0 else 0.0
+    return macro_f1, f1, fpr_100k
+
+
+def bootstrap_strategy_cis(
+    y_true: np.ndarray,
+    strategy_preds: Dict[str, np.ndarray],
+    class_names: Sequence[str] = tuple(CIC7_CLASS_NAMES),
+    n_resamples: int = 500,
+    seed: int = 43,
+    min_support_macro: int = 50,
+) -> Dict[str, Any]:
+    """
+    Percentile 95% bootstrap CIs over `y_true` using confusion-matrix counting
+    via `numpy.bincount` for macro-F1 (support >= 50), per-class F1, and FPR/100k benign.
+    """
+    y_t = np.asarray(y_true, dtype=np.int64)
+    n = len(y_t)
+    n_classes = len(class_names)
+    obs_supports = np.bincount(y_t, minlength=n_classes) if n > 0 else np.zeros(n_classes, dtype=np.int64)
+    macro_idx = [i for i, s in enumerate(obs_supports) if int(s) >= min_support_macro]
+    if not macro_idx:
+        macro_idx = [i for i, s in enumerate(obs_supports) if int(s) > 0]
+
+    pair_arrays = {
+        sname: (y_t * n_classes + np.asarray(y_p, dtype=np.int64))
+        for sname, y_p in strategy_preds.items()
+    }
+
+    point_est: Dict[str, Dict[str, Any]] = {}
+    for sname, pairs in pair_arrays.items():
+        cm0 = (
+            np.bincount(pairs, minlength=n_classes * n_classes).reshape(n_classes, n_classes)
+            if n > 0
+            else np.zeros((n_classes, n_classes), dtype=np.int64)
+        )
+        m0, f10, fpr0 = _metrics_from_cm(cm0, macro_idx, n_classes)
+        point_est[sname] = {"macro_f1": m0, "per_class_f1": f10, "fpr_per_100k": fpr0}
+
+    macro_samples = {s: np.empty(n_resamples, dtype=np.float64) for s in strategy_preds}
+    fpr_samples = {s: np.empty(n_resamples, dtype=np.float64) for s in strategy_preds}
+    cls_samples = {s: np.empty((n_resamples, n_classes), dtype=np.float64) for s in strategy_preds}
+
+    rng = np.random.default_rng(seed)
+    for b in range(n_resamples):
+        if n > 0:
+            idx = rng.integers(0, n, size=n)
+        for sname, pairs in pair_arrays.items():
+            cm_b = (
+                np.bincount(pairs[idx], minlength=n_classes * n_classes).reshape(n_classes, n_classes)
+                if n > 0
+                else np.zeros((n_classes, n_classes), dtype=np.int64)
+            )
+            m_b, f1_b, fpr_b = _metrics_from_cm(cm_b, macro_idx, n_classes)
+            macro_samples[sname][b] = m_b
+            fpr_samples[sname][b] = fpr_b
+            cls_samples[sname][b, :] = f1_b
+
+    def _ci(arr: np.ndarray, pt: float, digits: int = 4) -> Dict[str, float]:
+        lo, hi = np.percentile(arr, [2.5, 97.5])
+        return {
+            "point": round(float(pt), digits),
+            "ci_low": round(float(lo), digits),
+            "ci_high": round(float(hi), digits),
+        }
+
+    out: Dict[str, Any] = {}
+    for sname in strategy_preds:
+        pt = point_est[sname]
+        per_cls_ci = {
+            cname: {
+                "support": int(obs_supports[i]),
+                "f1": _ci(cls_samples[sname][:, i], float(pt["per_class_f1"][i]), digits=4),
+            }
+            for i, cname in enumerate(class_names)
+        }
+        out[sname] = {
+            "macro_f1": _ci(macro_samples[sname], float(pt["macro_f1"]), digits=4),
+            "fpr_per_100k_benign": _ci(fpr_samples[sname], float(pt["fpr_per_100k"]), digits=2),
+            "per_class": per_cls_ci,
+        }
+    return out
+
+
 def _discover_cnn_checkpoint(results_dir: Path, seed: int) -> Dict[str, Any]:
     matches: List[Dict[str, Any]] = []
     for jp in sorted(results_dir.glob(f"cnn_bilstm_*_seed{seed}.json")):
@@ -330,11 +470,12 @@ def _format_markdown(summary: Dict[str, Any]) -> str:
     lines = [
         f"# Stage-2 Cascade Evaluation `{summary['run_id']}`",
         f"- **Seeds:** `{summary['seeds']}` | **Test flows:** `{summary['test_flows']:,}` | **RF single mean/p50:** `{summary['latency_reference']['rf_mean_ms']:.3f} / {summary['latency_reference']['rf_p50_ms']:.3f} ms` | **ONNX single mean/p50:** `{summary['latency_reference']['onnx_mean_ms']:.3f} / {summary['latency_reference']['onnx_p50_ms']:.3f} ms`",
+        "> **Note:** Cascade Policy 2 (E) was added after seeing Policy 1 results; the 0.05 validation margin is fixed in advance (not tuned) and routing set R is selected strictly on validation.",
         "",
         "| Strategy | Macro-F1 (sup>=50) | FPR / 100k Benign | CNN Fraction | Est. Mean Latency (ms) |",
         "| :--- | :---: | :---: | :---: | :---: |",
     ]
-    for name in ("A_rf_alone", "B_cnn_alone", "C_cascade_policy1", "D_late_fusion"):
+    for name in ALL_STRATEGY_KEYS:
         st = summary["strategies"][name]
         lines.append(
             f"| `{st['label']}` | "
@@ -345,28 +486,31 @@ def _format_markdown(summary: Dict[str, Any]) -> str:
         )
 
     lines.append("")
+    lines.append("**Policy 2 Validation-Routed Classes (R, margin=0.05):**")
+    for sr in summary["seed_runs"]:
+        lines.append(
+            f"- Seed `{sr['seed']}` (`t={sr['best_cascade2_threshold']}`): `R = {sr['policy2_route_R_names']}`"
+        )
+
+    lines.append("")
     lines.append("## Per-Class Test F1 (Mean +/- Std over 3 Seeds)")
-    lines.append("| Class | Support | (A) RF Alone | (B) CNN-BiLSTM | (C) Cascade Policy 1 | (D) Late Fusion |")
-    lines.append("| :--- | ---: | :---: | :---: | :---: | :---: |")
+    lines.append("| Class | Support | (A) RF Alone | (B) CNN-BiLSTM | (C) Policy 1 | (D) Late Fusion | (E) Policy 2 |")
+    lines.append("| :--- | ---: | :---: | :---: | :---: | :---: | :---: |")
     for cname in CIC7_CLASS_NAMES:
         sup = summary["strategies"]["A_rf_alone"]["per_class"][cname]["support"]
         cells = []
-        for sname in ("A_rf_alone", "B_cnn_alone", "C_cascade_policy1", "D_late_fusion"):
+        for sname in ALL_STRATEGY_KEYS:
             f1d = summary["strategies"][sname]["per_class"][cname]["f1"]
             cells.append(f"{f1d['mean']:.4f} +/- {f1d['std']:.4f}")
         lines.append(f"| {cname} | {sup:,} | {' | '.join(cells)} |")
 
     lines.append("")
     lines.append("## Task 3: Calibration & Confidence >= 0.85 Gate Analysis")
-    best_cas_key = (
-        "C_cascade_policy1"
-        if summary["strategies"]["C_cascade_policy1"]["macro_f1"]["mean"]
-        >= summary["strategies"]["D_late_fusion"]["macro_f1"]["mean"]
-        else "D_late_fusion"
-    )
+    cascade_keys = ("C_cascade_policy1", "D_late_fusion", "E_cascade_policy2")
+    best_cas_key = max(cascade_keys, key=lambda k: summary["strategies"][k]["macro_f1"]["mean"])
     lines.append(f"- **Best Cascade (by Macro-F1):** `{summary['strategies'][best_cas_key]['label']}`")
     gate_keys = ["B_cnn_alone", best_cas_key]
-    for k in ("C_cascade_policy1", "D_late_fusion"):
+    for k in cascade_keys:
         if k not in gate_keys:
             gate_keys.append(k)
     for sname in gate_keys:
@@ -392,6 +536,36 @@ def _format_markdown(summary: Dict[str, Any]) -> str:
             )
             b_str = f"{pc['benign_false_flags_per_100k']['mean']:.1f}"
             lines.append(f"| {cname} | {pc['support']:,} | {p_str} | {c_str} | {b_str} |")
+        lines.append("")
+
+    boot = summary.get("bootstrap_95ci", {})
+    if boot and boot.get("strategies"):
+        lines.append(
+            f"## Bootstrap 95% Confidence Intervals (Seed {boot['seed']}, {boot['n_resamples']} Resamples)"
+        )
+        lines.append("| Metric | (A) RF Alone | (B) CNN-BiLSTM | (C) Policy 1 | (D) Late Fusion | (E) Policy 2 |")
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: |")
+        b_strats = boot["strategies"]
+
+        def _fmt_ci(d: Dict[str, float], digits: int = 4) -> str:
+            return f"{d['point']:.{digits}f} [{d['ci_low']:.{digits}f}, {d['ci_high']:.{digits}f}]"
+
+        lines.append(
+            "| Macro-F1 (sup>=50) | "
+            + " | ".join(_fmt_ci(b_strats[k]["macro_f1"], 4) for k in ALL_STRATEGY_KEYS)
+            + " |"
+        )
+        lines.append(
+            "| FPR / 100k Benign | "
+            + " | ".join(_fmt_ci(b_strats[k]["fpr_per_100k_benign"], 1) for k in ALL_STRATEGY_KEYS)
+            + " |"
+        )
+        for cname in CIC7_CLASS_NAMES:
+            lines.append(
+                f"| F1: {cname} | "
+                + " | ".join(_fmt_ci(b_strats[k]["per_class"][cname]["f1"], 4) for k in ALL_STRATEGY_KEYS)
+                + " |"
+            )
         lines.append("")
     return "\n".join(lines)
 
@@ -436,9 +610,12 @@ def run_cascade_evaluation(
         "B_cnn_alone": "(B) CNN-BiLSTM Alone",
         "C_cascade_policy1": "(C) Cascade Policy 1",
         "D_late_fusion": "(D) Late Fusion",
+        "E_cascade_policy2": "(E) Cascade Policy 2 (val-routed)",
     }
     seed_results: List[Dict[str, Any]] = []
     rf_lat_bench: Optional[Dict[str, float]] = None
+    boot_seed = 43 if 43 in [int(s) for s in seeds] else int(seeds[0])
+    boot_preds: Dict[str, np.ndarray] = {}
 
     for idx_s, seed in enumerate(seeds):
         seed = int(seed)
@@ -468,6 +645,18 @@ def run_cascade_evaluation(
         best_t, t_search = select_cascade_threshold(p_rf_val, p_cnn_val, y_val, class_names=class_names)
         best_w, w_search = select_fusion_weight(p_rf_val, p_cnn_val, y_val, class_names=class_names)
 
+        # Policy 2: validation-only per-class routing R (fixed margin 0.05)
+        y_rf_val_pred = np.argmax(p_rf_val, axis=1)
+        y_cnn_val_pred = np.argmax(p_cnn_val, axis=1)
+        r_indices, r_details = select_policy2_route_classes(
+            y_val, y_rf_val_pred, y_cnn_val_pred, class_names=class_names, margin=DEFAULT_POLICY2_MARGIN
+        )
+        r_names = [class_names[i] for i in r_indices]
+        print(f"[Policy 2] seed={seed} R={r_names}")
+        best_t2, t2_search = select_cascade_threshold(
+            p_rf_val, p_cnn_val, y_val, rf_accept_classes=r_indices, class_names=class_names
+        )
+
         # Test predictions
         y_rf_pred = np.argmax(p_rf_test, axis=1)
         y_cnn_pred = np.argmax(p_cnn_test, axis=1)
@@ -475,6 +664,18 @@ def run_cascade_evaluation(
             p_rf_test, p_cnn_test, threshold=best_t
         )
         y_fus_pred, p_fus_test = late_fusion_predict(p_rf_test, p_cnn_test, weight_rf=best_w)
+        y_cas2_pred, p_cas2_test, _need_cnn2, cnn_frac_cas2 = cascade_policy_predict(
+            p_rf_test, p_cnn_test, threshold=best_t2, rf_accept_classes=r_indices
+        )
+
+        if seed == boot_seed:
+            boot_preds = {
+                "A_rf_alone": y_rf_pred,
+                "B_cnn_alone": y_cnn_pred,
+                "C_cascade_policy1": y_cas_pred,
+                "D_late_fusion": y_fus_pred,
+                "E_cascade_policy2": y_cas2_pred,
+            }
 
         assert rf_lat_bench is not None
         rf_mean_ms = rf_lat_bench["single_mean_ms"]
@@ -506,6 +707,14 @@ def run_cascade_evaluation(
                 "est_mean_latency_ms": estimate_mean_latency_ms(rf_mean_ms, onnx_mean_ms, 1.0, uses_rf=True),
                 "gate": compute_gate_metrics(p_fus_test, y_test, class_names=class_names, threshold=0.85),
             },
+            "E_cascade_policy2": {
+                **compute_eval_metrics(y_test, y_cas2_pred, class_names=class_names),
+                "cnn_fraction": round(cnn_frac_cas2, 6),
+                "selected_threshold": best_t2,
+                "route_classes_R": r_names,
+                "est_mean_latency_ms": estimate_mean_latency_ms(rf_mean_ms, onnx_mean_ms, cnn_frac_cas2, uses_rf=True),
+                "gate": compute_gate_metrics(p_cas2_test, y_test, class_names=class_names, threshold=0.85),
+            },
         }
         seed_results.append({
             "seed": seed,
@@ -515,6 +724,12 @@ def run_cascade_evaluation(
             "cascade_val_search": t_search,
             "best_fusion_weight_rf": best_w,
             "fusion_val_search": w_search,
+            "policy2_margin": DEFAULT_POLICY2_MARGIN,
+            "policy2_route_R_indices": r_indices,
+            "policy2_route_R_names": r_names,
+            "policy2_val_comparison": r_details,
+            "best_cascade2_threshold": best_t2,
+            "cascade2_val_search": t2_search,
             "strategies": strat_evals,
         })
 
@@ -567,6 +782,10 @@ def run_cascade_evaluation(
             "per_class": g_per_cls,
         }
 
+    boot_cis = bootstrap_strategy_cis(
+        y_test, boot_preds, class_names=class_names, n_resamples=500, seed=boot_seed
+    )
+
     run_id = datetime.now(timezone.utc).strftime("cascade_%Y%m%dT%H%M%SZ")
     out_root = Path(output_dir) if output_dir else res_dir
     out_root.mkdir(parents=True, exist_ok=True)
@@ -595,6 +814,11 @@ def run_cascade_evaluation(
         },
         "strategies": strategies_agg,
         "gate_analysis": gate_agg,
+        "bootstrap_95ci": {
+            "seed": boot_seed,
+            "n_resamples": 500,
+            "strategies": boot_cis,
+        },
         "seed_runs": seed_results,
     }
 
