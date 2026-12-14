@@ -186,3 +186,53 @@ def check_and_enforce_active_block_cap(tenant, target_ip: str, now: datetime | N
     if active_count >= cap:
         return False, f"Refused: per-tenant active block cap reached ({active_count}/{cap})"
     return True, "ok"
+
+
+AGENT_ONLINE_WINDOW_MINUTES = 5
+
+
+def get_online_agent_for_tenant(tenant, now: datetime | None = None):
+    """Return the most recently seen active EnforcementAgent within the last 5 minutes, else None."""
+    from .models import EnforcementAgent
+
+    ref_now = now or datetime.now(tz=dt_timezone.utc)
+    cutoff = ref_now - timedelta(minutes=AGENT_ONLINE_WINDOW_MINUTES)
+    return (
+        EnforcementAgent.objects.filter(
+            tenant=tenant,
+            is_active=True,
+            last_seen__gte=cutoff,
+        )
+        .order_by("-last_seen")
+        .first()
+    )
+
+
+def queue_block_command(
+    tenant,
+    ip: object,
+    reason: str,
+    alert=None,
+    playbook_execution=None,
+    agent=None,
+    now: datetime | None = None,
+):
+    """Create a QUEUED BlockCommand after re-validating with is_blockable_ip."""
+    from .models import BlockCommand
+
+    allowed, reject_reason = is_blockable_ip(tenant, ip)
+    if not allowed:
+        raise ValueError(reject_reason)
+    safe_ip = str(_normalize_ip(ip))
+    expires_at = compute_auto_block_expires_at(now=now)
+    target_agent = agent if agent is not None else get_online_agent_for_tenant(tenant, now=now)
+    return BlockCommand.objects.create(
+        tenant=tenant,
+        agent=target_agent,
+        alert=alert,
+        playbook_execution=playbook_execution,
+        ip=safe_ip,
+        reason=(reason or "")[:500],
+        expires_at=expires_at,
+        status=BlockCommand.Status.QUEUED,
+    )

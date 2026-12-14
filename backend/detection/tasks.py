@@ -659,7 +659,9 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
         _normalize_ip,
         check_and_enforce_active_block_cap,
         compute_auto_block_expires_at,
+        get_online_agent_for_tenant,
         is_blockable_ip,
+        queue_block_command,
     )
 
     combined_stdout = []
@@ -692,6 +694,36 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
                     execution.stderr = cap_reason
                     execution.completed_at = datetime.now(tz=timezone.utc)
                     execution.save()
+                    return str(execution.id)
+
+                online_agent = get_online_agent_for_tenant(playbook.tenant)
+                if online_agent is not None:
+                    cmd_obj = queue_block_command(
+                        tenant=playbook.tenant,
+                        ip=safe_ip,
+                        reason=f"Auto-blocked by playbook: {playbook.name}",
+                        alert=alert,
+                        playbook_execution=execution,
+                        agent=online_agent,
+                    )
+                    execution.status = PlaybookExecution.ExecStatus.PENDING
+                    execution.stdout = (
+                        f"[On-Prem Agent '{online_agent.name}'] Queued BlockCommand {cmd_obj.id} "
+                        f"for {safe_ip} (expires {cmd_obj.expires_at.isoformat()})."
+                    )
+                    execution.exit_code = 0
+                    execution.save()
+                    from .models import IPBlocklist
+                    IPBlocklist.objects.update_or_create(
+                        tenant=playbook.tenant,
+                        ip_address=safe_ip,
+                        defaults={
+                            "reason": f"Queued for agent {online_agent.name}: {playbook.name}",
+                            "playbook_execution": execution,
+                            "is_active": True,
+                            "expires_at": cmd_obj.expires_at,
+                        },
+                    )
                     return str(execution.id)
 
         for raw_cmd in playbook.commands:

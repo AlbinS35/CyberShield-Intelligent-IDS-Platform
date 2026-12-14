@@ -4,6 +4,7 @@ Alert lifecycle management, Incident grouping, Playbook execution,
 IP Blocklist, and ML inference logging.
 """
 
+import hashlib
 import uuid
 from django.db import models
 from django.utils import timezone
@@ -319,4 +320,76 @@ class IPAllowlist(models.Model):
     def __str__(self):
         scope = self.tenant.slug if self.tenant_id else "GLOBAL"
         return f"{scope}: {self.ip_or_cidr}"
+
+
+class EnforcementAgent(models.Model):
+    """On-prem Linux firewall enforcement agent authenticated via API key hash."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="enforcement_agents")
+    name = models.CharField(max_length=120)
+    api_key_hash = models.CharField(max_length=128, unique=True, db_index=True)
+    last_seen = models.DateTimeField(null=True, blank=True, db_index=True)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "tbl_enforcement_agents"
+        ordering = ["-created_at"]
+        unique_together = [["tenant", "name"]]
+
+    @property
+    def is_authenticated(self) -> bool:
+        return True
+
+    @property
+    def is_anonymous(self) -> bool:
+        return False
+
+    @staticmethod
+    def hash_key(raw_key: str) -> str:
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+    def __str__(self):
+        return f"{self.tenant.slug}:{self.name} ({'active' if self.is_active else 'disabled'})"
+
+
+class BlockCommand(models.Model):
+    """Pull-queue IP block command dispatched to an on-prem EnforcementAgent."""
+
+    class Status(models.TextChoices):
+        QUEUED = "QUEUED", "Queued"
+        APPLIED = "APPLIED", "Applied"
+        FAILED = "FAILED", "Failed"
+        EXPIRED = "EXPIRED", "Expired"
+        REJECTED = "REJECTED", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(Tenant, on_delete=models.CASCADE, related_name="block_commands")
+    agent = models.ForeignKey(
+        EnforcementAgent, on_delete=models.SET_NULL, null=True, blank=True, related_name="commands"
+    )
+    alert = models.ForeignKey(
+        Alert, on_delete=models.SET_NULL, null=True, blank=True, related_name="block_commands"
+    )
+    playbook_execution = models.ForeignKey(
+        PlaybookExecution, on_delete=models.SET_NULL, null=True, blank=True, related_name="block_commands"
+    )
+    ip = models.GenericIPAddressField(db_index=True)
+    reason = models.CharField(max_length=500, blank=True)
+    expires_at = models.DateTimeField()
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    result_message = models.TextField(blank=True)
+
+    class Meta:
+        db_table = "tbl_block_commands"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["tenant", "status", "expires_at"]),
+        ]
+
+    def __str__(self):
+        return f"[{self.status}] {self.ip} (expires {self.expires_at})"
 

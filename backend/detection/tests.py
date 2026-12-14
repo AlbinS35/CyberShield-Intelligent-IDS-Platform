@@ -1304,3 +1304,48 @@ class ContainmentGuardsTask0Test(TestCase):
         ex_cap = PlaybookExecution.objects.get(id=eid_cap)
         self.assertEqual(ex_cap.status, PlaybookExecution.ExecStatus.REJECTED)
         self.assertIn("cap", ex_cap.stderr.lower())
+
+
+class AgentDispatchTask1Test(TestCase):
+    """Task 1: Dispatch QUEUED BlockCommand when online agent exists (<5m), else keep SIMULATED."""
+
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Dispatch Org", slug="dispatch-org")
+
+    def test_online_agent_queues_block_command_while_stale_agent_falls_back_to_simulated(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from detection.models import BlockCommand, EnforcementAgent, Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        pb = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Agent Dispatch PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+
+        # Stale agent (6 minutes ago) -> fallback to SIMULATED, no BlockCommand
+        agent = EnforcementAgent.objects.create(
+            tenant=self.tenant,
+            name="gw-1",
+            api_key_hash=EnforcementAgent.hash_key("dummy-secret-for-test"),
+            last_seen=timezone.now() - timedelta(minutes=6),
+            is_active=True,
+        )
+        eid_sim = execute_playbook(str(pb.id), target_ip="198.51.100.31", dry_run=False)
+        self.assertEqual(PlaybookExecution.objects.get(id=eid_sim).status, PlaybookExecution.ExecStatus.SIMULATED)
+        self.assertEqual(BlockCommand.objects.filter(tenant=self.tenant).count(), 0)
+
+        # Online agent (1 minute ago) -> QUEUED BlockCommand + PENDING execution
+        agent.last_seen = timezone.now() - timedelta(minutes=1)
+        agent.save(update_fields=["last_seen"])
+
+        eid_q = execute_playbook(str(pb.id), target_ip="198.51.100.32", dry_run=False)
+        ex_q = PlaybookExecution.objects.get(id=eid_q)
+        self.assertEqual(ex_q.status, PlaybookExecution.ExecStatus.PENDING)
+        cmd = BlockCommand.objects.get(tenant=self.tenant, ip="198.51.100.32")
+        self.assertEqual(cmd.status, BlockCommand.Status.QUEUED)
+        self.assertEqual(cmd.agent, agent)
+        self.assertEqual(cmd.playbook_execution, ex_q)
+        self.assertIsNotNone(cmd.expires_at)
