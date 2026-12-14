@@ -268,6 +268,10 @@ class MLInferenceLog(models.Model):
         null=True, blank=True,
         help_text="Top-N SHAP feature contributions: [{feature, value, shap_value, direction}]",
     )
+    stage2 = models.JSONField(
+        null=True, blank=True,
+        help_text="Stage-2 hybrid cascade shadow/active routing outcome (rf_only, policy1, policy2)",
+    )
     inferred_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

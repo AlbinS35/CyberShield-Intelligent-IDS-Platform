@@ -134,6 +134,7 @@ class IntrusionClassifier:
             cls._instance._model_version = "v1.0"
             cls._instance._manifest_spec = None
             cls._instance._explainer_lock = threading.Lock()
+            cls._instance._last_predict_tls = threading.local()
         return cls._instance
 
     # ── Loading ───────────────────────────────────────────────────────────────
@@ -411,6 +412,39 @@ class IntrusionClassifier:
 
     # ── Inference ─────────────────────────────────────────────────────────────
 
+    def _proba_to_map(self, proba: np.ndarray) -> Dict[str, float]:
+        model_classes = getattr(self._model, "classes_", None)
+        out: Dict[str, float] = {cname: 0.0 for cname in self._class_names}
+        for i, p in enumerate(proba):
+            raw_idx = int(model_classes[i]) if model_classes is not None else i
+            if 0 <= raw_idx < len(self._class_names):
+                out[self._class_names[raw_idx]] = float(p)
+        return out
+
+    def get_last_rf_probs(self, expected_label: str, expected_conf: float) -> Optional[Dict[str, float]]:
+        """Return cached RF probability map if matching the immediately preceding predict()."""
+        tls = getattr(self, "_last_predict_tls", None)
+        if tls is None:
+            return None
+        cached = getattr(tls, "last", None)
+        if cached is not None:
+            lbl, conf, pmap = cached
+            if lbl == expected_label and abs(float(conf) - float(expected_conf)) <= 1e-9:
+                return pmap
+        return None
+
+    def predict_proba_map(self, features: Dict[str, Any]) -> Dict[str, float]:
+        """Return {class_name: prob} map for the current loaded RF model."""
+        if not self.is_loaded:
+            self.load()
+        if not self.is_loaded:
+            return {}
+        vector = self._build_feature_vector(features)
+        if self._scaler:
+            vector = self._scaler.transform(vector)
+        proba = self._model.predict_proba(vector)[0]
+        return self._proba_to_map(proba)
+
     def predict(self, features: Dict[str, Any]) -> Tuple[str, float]:
         """
         Run inference on a feature dictionary.
@@ -438,6 +472,7 @@ class IntrusionClassifier:
                 if 0 <= raw_cls_idx < len(self._class_names)
                 else "UNKNOWN"
             )
+            self._last_predict_tls.last = (label, confidence, self._proba_to_map(proba))
             elapsed_ms = (time.perf_counter() - start) * 1000
             logger.debug(
                 f"[ML] {self._dataset_src}: {label} ({confidence:.3f}) in {elapsed_ms:.1f}ms"

@@ -26,6 +26,9 @@ _WS_LOG_LOCK = threading.Lock()
 _LAST_WS_FAIL_LOG_MONO = 0.0
 _WS_BROADCAST_TIMEOUT_SECONDS = 1.5
 _WS_FAIL_LOG_INTERVAL_SECONDS = 60.0
+_STAGE2_ERR_LOCK = threading.Lock()
+_LAST_STAGE2_ERR_MONO = 0.0
+_STAGE2_ERR_INTERVAL_SECONDS = 60.0
 
 # ── Confidence Gate Configuration ─────────────────────────────────────────────
 # AUTO playbooks only fire when BOTH conditions are met:
@@ -196,6 +199,64 @@ def classify_network_event(self, event_id: str):
     prediction, confidence = classifier.predict(features)
     elapsed_ms = (time.perf_counter() - start) * 1000
 
+    # ── Optional Stage-2 Hybrid Cascade (off | shadow | active) ───────────────
+    stage2_payload = None
+    if prediction not in ("UNSCORED", "UNKNOWN"):
+        from .core_ml.stage2 import get_stage2_mode, get_stage2_policy, stage2_runtime
+
+        s2_mode = get_stage2_mode()
+        if s2_mode in ("shadow", "active"):
+            rf_probs = classifier.get_last_rf_probs(prediction, confidence) or {
+                prediction: float(confidence)
+            }
+            try:
+                if s2_mode == "shadow":
+                    stage2_payload = stage2_runtime.score_shadow(
+                        event.tenant_id,
+                        event.source_ip,
+                        features,
+                        rf_probs,
+                    )
+                else:
+                    s2_policy = get_stage2_policy()
+                    s2_res = stage2_runtime.score(
+                        event.tenant_id,
+                        event.source_ip,
+                        features,
+                        rf_probs,
+                        policy=s2_policy,
+                    )
+                    if (
+                        s2_res
+                        and not s2_res.get("features_incomplete")
+                        and s2_res.get("label") not in (None, "UNSCORED")
+                    ):
+                        stage2_payload = {
+                            "mode": "active",
+                            "policy": s2_policy,
+                            "label": s2_res["label"],
+                            "confidence": s2_res["confidence"],
+                            "route": s2_res["route"],
+                            "rf_only": {
+                                "label": prediction,
+                                "confidence": confidence,
+                                "route": "rf",
+                            },
+                        }
+                        prediction = s2_res["label"]
+                        confidence = float(s2_res["confidence"])
+            except Exception as exc:
+                global _LAST_STAGE2_ERR_MONO
+                now_m = time.monotonic()
+                should_log = False
+                with _STAGE2_ERR_LOCK:
+                    if now_m - _LAST_STAGE2_ERR_MONO >= _STAGE2_ERR_INTERVAL_SECONDS:
+                        _LAST_STAGE2_ERR_MONO = now_m
+                        should_log = True
+                if should_log:
+                    logger.warning(f"[Stage2] Falling back to RF (logged max 1/min): {exc}")
+                stage2_payload = None
+
     # ── Update NetworkEvent ───────────────────────────────────────────────────
     benign_labels = {"NORMAL", "BENIGN", getattr(classifier, "benign_class", "BENIGN")}
     is_threat = prediction not in benign_labels
@@ -216,6 +277,7 @@ def classify_network_event(self, event_id: str):
         model_version=getattr(classifier, "_model_version", "v1.0"),
         inference_time_ms=round(elapsed_ms, 2),
         dataset_source=classifier.dataset_source,
+        stage2=stage2_payload,
         # SHAP is computed lazily on demand via ensure_shap_explanation()
     )
 

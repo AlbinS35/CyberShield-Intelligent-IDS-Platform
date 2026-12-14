@@ -423,3 +423,88 @@ class Stage2Runtime:
             "features_incomplete": False,
             "probabilities": [float(v) for v in cnn_probs],
         }
+
+    def score_shadow(
+        self,
+        tenant: Any,
+        src_ip: Optional[str],
+        features16: Optional[Dict[str, Any] | Sequence[float] | np.ndarray],
+        rf_probs: Dict[str, float] | Sequence[float] | np.ndarray,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Evaluate rf_only, policy1, and policy2 from a single buffer update and
+        at most one CNN ONNX forward pass. Returns None if features are incomplete.
+        """
+        if not self.is_loaded:
+            self.load()
+
+        scaled_vec = self._extract_and_scale(features16) if features16 is not None else None
+        if scaled_vec is None:
+            return None
+
+        host_ip = str(src_ip or "unknown")
+        prior = self.buffer.get_history(tenant, host_ip)
+        window, mask = build_window_and_mask(
+            prior,
+            scaled_vec,
+            window_size=self._window_size,
+            n_features=len(self._feature_order),
+        )
+        self.buffer.append(tenant, host_ip, scaled_vec)
+
+        rf_arr = self._normalize_rf_probs(rf_probs)
+        rf_idx = int(np.argmax(rf_arr))
+        rf_label = self._class_order[rf_idx]
+        rf_conf = float(rf_arr[rf_idx])
+        rf_outcome = {"label": rf_label, "confidence": rf_conf, "route": "rf"}
+
+        accept_p1 = self._should_accept_rf(rf_label, rf_conf, "policy1")
+        accept_p2 = self._should_accept_rf(rf_label, rf_conf, "policy2")
+
+        cnn_outcome: Optional[Dict[str, Any]] = None
+        if not (accept_p1 and accept_p2):
+            cnn_probs = self._run_cnn(window, mask)
+            cnn_idx = int(np.argmax(cnn_probs))
+            cnn_outcome = {
+                "label": self._class_order[cnn_idx],
+                "confidence": float(cnn_probs[cnn_idx]),
+                "route": "cnn",
+            }
+
+        return {
+            "mode": "shadow",
+            "rf_only": dict(rf_outcome),
+            "policy1": dict(rf_outcome) if accept_p1 else dict(cnn_outcome),
+            "policy2": dict(rf_outcome) if accept_p2 else dict(cnn_outcome),
+        }
+
+
+def get_stage2_mode() -> str:
+    """Return STAGE2_MODE in {'off', 'shadow', 'active'} (default 'off')."""
+    raw = os.environ.get("STAGE2_MODE")
+    if raw is None or raw.strip() == "":
+        try:
+            from django.conf import settings as django_settings
+            if django_settings.configured and hasattr(django_settings, "STAGE2_MODE"):
+                raw = getattr(django_settings, "STAGE2_MODE")
+        except Exception:
+            raw = "off"
+    mode = str(raw or "off").strip().lower()
+    return mode if mode in {"off", "shadow", "active"} else "off"
+
+
+def get_stage2_policy() -> str:
+    """Return STAGE2_POLICY in {'policy1', 'policy2'} (default 'policy1')."""
+    raw = os.environ.get("STAGE2_POLICY")
+    if raw is None or raw.strip() == "":
+        try:
+            from django.conf import settings as django_settings
+            if django_settings.configured and hasattr(django_settings, "STAGE2_POLICY"):
+                raw = getattr(django_settings, "STAGE2_POLICY")
+        except Exception:
+            raw = "policy1"
+    pol = str(raw or "policy1").strip().lower()
+    return pol if pol in {"policy1", "policy2"} else "policy1"
+
+
+stage2_runtime = Stage2Runtime()
