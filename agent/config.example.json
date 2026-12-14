@@ -1,0 +1,14 @@
+{
+  "api_base_url": "https://cybershield-backend.onrender.com",
+  "api_key_env": "CYBERSHIELD_AGENT_KEY",
+  "poll_interval_seconds": 15,
+  "max_active_rules": 200,
+  "request_timeout_seconds": 10,
+  "iptables_bin": "iptables",
+  "ip6tables_bin": "ip6tables",
+  "chain": "INPUT",
+  "allowlist": [
+    "192.168.1.0/24",
+    "10.0.0.0/8"
+  ]
+}
