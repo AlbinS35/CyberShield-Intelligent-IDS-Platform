@@ -125,6 +125,7 @@ urlpatterns = [
     # ─── AI/ML Detection & Incident Management ──────────────────────────────
     path("api/alerts/<uuid:pk>/escalate/", AlertEscalateToCaseView.as_view(), name="alert-escalate-case"),
     path("api/detection/", include("detection.urls")),
+    path("api/agent/", include("detection.agent_urls")),
 
     # ─── OpenAPI Documentation ───────────────────────────────────────────────
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),

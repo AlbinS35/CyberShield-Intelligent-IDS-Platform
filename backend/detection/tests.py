@@ -1349,3 +1349,148 @@ class AgentDispatchTask1Test(TestCase):
         self.assertEqual(cmd.agent, agent)
         self.assertEqual(cmd.playbook_execution, ex_q)
         self.assertIsNotNone(cmd.expires_at)
+
+
+class AgentPullApiTask2Test(TestCase):
+    """Task 2: Pull-model API auth, tenant isolation, throttling, idempotency, and management command."""
+
+    def setUp(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+        from detection.models import EnforcementAgent
+
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="Agent Org A", slug="agent-org-a")
+        self.tenant_b = Tenant.objects.create(name="Agent Org B", slug="agent-org-b")
+        self.analyst_a = User.objects.create_user(
+            email="agent_analyst_a@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_a,
+        )
+        self.raw_key_a = "test-agent-key-alpha-12345"
+        self.raw_key_b = "test-agent-key-beta-67890"
+        self.agent_a = EnforcementAgent.objects.create(
+            tenant=self.tenant_a,
+            name="gw-a",
+            api_key_hash=EnforcementAgent.hash_key(self.raw_key_a),
+            last_seen=timezone.now() - timedelta(minutes=1),
+            is_active=True,
+        )
+        self.agent_b = EnforcementAgent.objects.create(
+            tenant=self.tenant_b,
+            name="gw-b",
+            api_key_hash=EnforcementAgent.hash_key(self.raw_key_b),
+            last_seen=timezone.now() - timedelta(minutes=1),
+            is_active=True,
+        )
+
+    def test_agent_auth_isolation_idempotency_and_containment_log_sync(self):
+        from detection.models import BlockCommand, IPBlocklist, Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        # Unauthenticated or bad key rejected (401); JWT analyst rejected (401/403)
+        self.assertIn(self.client.get("/api/agent/commands/pending/").status_code, (401, 403))
+        self.assertIn(
+            self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY="wrong-key").status_code,
+            (401, 403),
+        )
+        self.client.force_authenticate(user=self.analyst_a)
+        self.assertIn(self.client.get("/api/agent/commands/pending/").status_code, (401, 403))
+        self.client.force_authenticate(user=None)
+
+        # Disabled agent key rejected
+        self.agent_b.is_active = False
+        self.agent_b.save(update_fields=["is_active"])
+        self.assertIn(
+            self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b).status_code,
+            (401, 403),
+        )
+        self.agent_b.is_active = True
+        self.agent_b.save(update_fields=["is_active"])
+
+        # Dispatch BlockCommand for tenant A
+        pb = Playbook.objects.create(
+            tenant=self.tenant_a,
+            name="Pull API PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+        eid = execute_playbook(str(pb.id), target_ip="198.51.100.60", dry_run=False)
+        cmd = BlockCommand.objects.get(tenant=self.tenant_a, ip="198.51.100.60")
+
+        # Tenant B cannot see or update Tenant A's command
+        r_b_list = self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b)
+        self.assertEqual(r_b_list.status_code, 200)
+        self.assertEqual(r_b_list.data["commands"], [])
+        r_b_post = self.client.post(
+            f"/api/agent/commands/{cmd.id}/result/",
+            {"status": "APPLIED", "result_message": "hijack"},
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key_b,
+        )
+        self.assertEqual(r_b_post.status_code, 404)
+
+        # Tenant A receives pending command, posts APPLIED, second APPLIED is idempotent
+        r_a_list = self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_a)
+        self.assertEqual(r_a_list.status_code, 200)
+        self.assertEqual(len(r_a_list.data["commands"]), 1)
+        self.assertEqual(r_a_list.data["commands"][0]["id"], str(cmd.id))
+
+        r_apply_1 = self.client.post(
+            f"/api/agent/commands/{cmd.id}/result/",
+            {"status": "APPLIED", "result_message": "iptables rule added"},
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key_a,
+        )
+        self.assertEqual(r_apply_1.status_code, 200)
+        self.assertFalse(r_apply_1.data["idempotent"])
+
+        ex = PlaybookExecution.objects.get(id=eid)
+        self.assertEqual(ex.status, PlaybookExecution.ExecStatus.SUCCESS)
+        self.assertIn("iptables rule added", ex.stdout)
+        stdout_len = len(ex.stdout)
+
+        r_apply_2 = self.client.post(
+            f"/api/agent/commands/{cmd.id}/result/",
+            {"status": "APPLIED", "result_message": "duplicate delivery"},
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key_a,
+        )
+        self.assertEqual(r_apply_2.status_code, 200)
+        self.assertTrue(r_apply_2.data["idempotent"])
+        ex.refresh_from_db()
+        self.assertEqual(len(ex.stdout), stdout_len)
+
+        # APPLIED -> EXPIRED cleanup unblocks IPBlocklist row
+        r_exp = self.client.post(
+            f"/api/agent/commands/{cmd.id}/result/",
+            {"status": "EXPIRED", "result_message": "ttl expired, rule removed"},
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key_a,
+        )
+        self.assertEqual(r_exp.status_code, 200)
+        self.assertFalse(r_exp.data["idempotent"])
+        self.assertFalse(IPBlocklist.objects.get(tenant=self.tenant_a, ip_address="198.51.100.60").is_active)
+
+    def test_create_enforcement_agent_management_command_hashes_key(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from detection.models import EnforcementAgent
+
+        out = StringIO()
+        call_command(
+            "create_enforcement_agent",
+            "--tenant", self.tenant_a.slug,
+            "--name", "edge-fw-02",
+            stdout=out,
+        )
+        text = out.getvalue()
+        self.assertIn("CYBERSHIELD_AGENT_KEY=", text)
+        raw_key = text.split("CYBERSHIELD_AGENT_KEY=")[1].strip().splitlines()[0]
+        agent = EnforcementAgent.objects.get(tenant=self.tenant_a, name="edge-fw-02")
+        self.assertEqual(agent.api_key_hash, EnforcementAgent.hash_key(raw_key))
+        self.assertNotEqual(agent.api_key_hash, raw_key)
