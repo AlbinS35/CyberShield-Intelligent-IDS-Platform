@@ -297,6 +297,7 @@ def prepare_sequence_datasets(
     max_benign_train: int = 200_000,
     use_smote: bool = True,
     smote_target: int = 5000,
+    return_test_meta: bool = False,
 ) -> Dict[str, Any]:
     """Load TrafficLabelling CSVs cleanly, build non-leaking splits, fit train scaler, and return Datasets."""
     data_path = Path(data_dir)
@@ -370,7 +371,7 @@ def prepare_sequence_datasets(
     val_ds = LazyHostSequenceDataset(X_val_s, val_idx, val_y)
     test_ds = LazyHostSequenceDataset(X_test_s, te_idx, te_y)
 
-    return {
+    out = {
         "feature_columns": cols,
         "class_names": list(CIC7_CLASS_NAMES),
         "scaler": scaler,
@@ -386,3 +387,11 @@ def prepare_sequence_datasets(
             "test_windows": len(test_ds),
         },
     }
+    if return_test_meta:
+        out["test_raw_features"] = full_test[cols].to_numpy(dtype=np.float32)
+        out["test_source_ips"] = (
+            full_test["Source IP"].astype(str).tolist()
+            if "Source IP" in full_test.columns
+            else ["0.0.0.0"] * len(full_test)
+        )
+    return out

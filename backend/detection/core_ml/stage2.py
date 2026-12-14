@@ -462,21 +462,26 @@ class Stage2Runtime:
         accept_p2 = self._should_accept_rf(rf_label, rf_conf, "policy2")
 
         cnn_outcome: Optional[Dict[str, Any]] = None
+        cnn_probs_vec: Optional[List[float]] = None
         if not (accept_p1 and accept_p2):
             cnn_probs = self._run_cnn(window, mask)
             cnn_idx = int(np.argmax(cnn_probs))
+            cnn_probs_vec = [float(v) for v in cnn_probs]
             cnn_outcome = {
                 "label": self._class_order[cnn_idx],
                 "confidence": float(cnn_probs[cnn_idx]),
                 "route": "cnn",
             }
 
-        return {
+        res: Dict[str, Any] = {
             "mode": "shadow",
             "rf_only": dict(rf_outcome),
             "policy1": dict(rf_outcome) if accept_p1 else dict(cnn_outcome),
             "policy2": dict(rf_outcome) if accept_p2 else dict(cnn_outcome),
         }
+        if cnn_probs_vec is not None:
+            res["cnn_probs"] = cnn_probs_vec
+        return res
 
 
 def get_stage2_mode() -> str:
