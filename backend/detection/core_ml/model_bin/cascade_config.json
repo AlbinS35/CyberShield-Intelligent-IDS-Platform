@@ -1,0 +1,140 @@
+{
+  "version": "v1.0-stage2-cascade-seed43",
+  "generated_at_utc": "2026-12-14T05:53:07Z",
+  "source_seed": 43,
+  "source_cascade_run_id": "cascade_20261212T110316Z",
+  "onnx_manifest": "cnn_bilstm_onnx_manifest.json",
+  "onnx_file": "cnn_bilstm_seed43.onnx",
+  "onnx_sha256": "fdbf23ee3ae8b38b83a6ea129cb57d7ac203bbe5219e606ee9f83dc2e69f439f",
+  "window_size": 10,
+  "buffer_history_len": 9,
+  "buffer_ttl_seconds": 600,
+  "class_order": [
+    "BENIGN",
+    "DOS_DDOS",
+    "PORTSCAN",
+    "BRUTEFORCE",
+    "WEBATTACK",
+    "BOT",
+    "INFILTRATION"
+  ],
+  "cic7_display_names": [
+    "Benign",
+    "DoS/DDoS",
+    "PortScan",
+    "BruteForce",
+    "WebAttack",
+    "Bot",
+    "Infiltration/Heartbleed/Other"
+  ],
+  "feature_order": [
+    "flow_duration",
+    "fwd_packets",
+    "bwd_packets",
+    "src_bytes",
+    "dst_bytes",
+    "fwd_pkt_len_mean",
+    "bwd_pkt_len_mean",
+    "flow_bytes_s",
+    "flow_packets_s",
+    "fin_flag_count",
+    "syn_flag_count",
+    "rst_flag_count",
+    "psh_flag_count",
+    "ack_flag_count",
+    "urg_flag_count",
+    "down_up_ratio"
+  ],
+  "csv_feature_columns": [
+    "Flow Duration",
+    "Total Fwd Packets",
+    "Total Backward Packets",
+    "Total Length of Fwd Packets",
+    "Total Length of Bwd Packets",
+    "Fwd Packet Length Mean",
+    "Bwd Packet Length Mean",
+    "Flow Bytes/s",
+    "Flow Packets/s",
+    "FIN Flag Count",
+    "SYN Flag Count",
+    "RST Flag Count",
+    "PSH Flag Count",
+    "ACK Flag Count",
+    "URG Flag Count",
+    "Down/Up Ratio"
+  ],
+  "scaler_mean": [
+    23603693.2199963,
+    13.38857378674882,
+    15.378497685566577,
+    811.7461273264797,
+    24835.886308315483,
+    79.35185220824667,
+    487.8428795868222,
+    220145.81547763897,
+    3054.278327955679,
+    0.04399910469197363,
+    0.0344056304926992,
+    0.00034662098937754334,
+    0.3319603204456644,
+    0.22367701141206864,
+    0.040438079191238416,
+    0.6896001268353037
+  ],
+  "scaler_std": [
+    40114292.2568888,
+    944.8113090187142,
+    1255.0558401092744,
+    8555.400312290705,
+    2866759.4126379415,
+    214.43800210247537,
+    725.0589448686452,
+    5020326.960462042,
+    36454.360249190875,
+    0.2050931092900938,
+    0.1822687112016186,
+    0.018614533119776767,
+    0.4709168356464613,
+    0.41670805845079834,
+    0.1969843672542609,
+    0.7205107727592529
+  ],
+  "policy1": {
+    "rf_accept_classes": [
+      "BENIGN",
+      "DOS_DDOS",
+      "BRUTEFORCE"
+    ],
+    "threshold": 0.9
+  },
+  "policy2": {
+    "margin": 0.05,
+    "threshold": 0.9,
+    "routed_class_indices": [
+      0,
+      1,
+      2,
+      3,
+      5,
+      6
+    ],
+    "routed_classes": [
+      "BENIGN",
+      "DOS_DDOS",
+      "PORTSCAN",
+      "BRUTEFORCE",
+      "BOT",
+      "INFILTRATION"
+    ],
+    "routed_class_display_names": [
+      "Benign",
+      "DoS/DDoS",
+      "PortScan",
+      "BruteForce",
+      "Bot",
+      "Infiltration/Heartbleed/Other"
+    ]
+  },
+  "default_policy": "policy1",
+  "elapsed_seconds": 89.69
+}
