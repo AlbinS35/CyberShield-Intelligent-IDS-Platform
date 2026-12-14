@@ -76,13 +76,13 @@ def _offline_rf_probs(clf_wrapper, raw_features: np.ndarray, class_order: Sequen
     raw_probs = clf_wrapper._model.predict_proba(x)
     model_classes = getattr(clf_wrapper._model, "classes_", None)
     name_to_pos = {c: idx for idx, c in enumerate(class_order)}
-    out = np.zeros((len(raw_features), len(class_order)), dtype=np.float32)
+    out = np.zeros((len(raw_features), len(class_order)), dtype=np.float64)
     for col_i in range(raw_probs.shape[1]):
         raw_cls_idx = int(model_classes[col_i]) if model_classes is not None else col_i
         if 0 <= raw_cls_idx < len(clf_wrapper._class_names):
             cname = clf_wrapper._class_names[raw_cls_idx]
             if cname in name_to_pos:
-                out[:, name_to_pos[cname]] = raw_probs[:, col_i].astype(np.float32)
+                out[:, name_to_pos[cname]] = raw_probs[:, col_i].astype(np.float64)
     return out
 
 
@@ -427,6 +427,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         _ensure_local_db()
+        from django.test.utils import setup_databases, setup_test_environment, teardown_databases
         from ml_pipeline.seq_data import prepare_sequence_datasets
 
         data_dir = Path(options["data_dir"])
@@ -448,18 +449,24 @@ class Command(BaseCommand):
         s_idx, e_idx, atk_cnt = select_densest_attack_slice(test_y, options["slice_size"])
         out_dir = Path(options["output_dir"]) if options["output_dir"] else None
 
-        res = run_replay_on_slice(
-            raw_features=test_raw[s_idx:e_idx],
-            source_ips=test_ips[s_idx:e_idx],
-            y_true=test_y[s_idx:e_idx],
-            slice_meta={
-                "start_idx": s_idx,
-                "end_idx": e_idx,
-                "non_benign_count": atk_cnt,
-                "total_test_rows": len(test_y),
-            },
-            output_dir=out_dir,
-            cleanup=not options["keep_data"],
-        )
+        # Isolate inside Django's local test DB so persistent non-test DBs are never migrated or modified
+        setup_test_environment()
+        old_cfg = setup_databases(verbosity=0, interactive=False)
+        try:
+            res = run_replay_on_slice(
+                raw_features=test_raw[s_idx:e_idx],
+                source_ips=test_ips[s_idx:e_idx],
+                y_true=test_y[s_idx:e_idx],
+                slice_meta={
+                    "start_idx": s_idx,
+                    "end_idx": e_idx,
+                    "non_benign_count": atk_cnt,
+                    "total_test_rows": len(test_y),
+                },
+                output_dir=out_dir,
+                cleanup=not options["keep_data"],
+            )
+        finally:
+            teardown_databases(old_cfg, verbosity=0)
         self.stdout.write(res["markdown"])
         self.stdout.write(self.style.SUCCESS(f"Saved replay report: {res['md_path']}"))

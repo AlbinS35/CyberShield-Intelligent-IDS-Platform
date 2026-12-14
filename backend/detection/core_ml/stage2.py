@@ -330,9 +330,9 @@ class Stage2Runtime:
 
     def _normalize_rf_probs(self, rf_probs: Dict[str, float] | Sequence[float] | np.ndarray) -> np.ndarray:
         if isinstance(rf_probs, dict):
-            arr = np.asarray([float(rf_probs.get(c, 0.0)) for c in self._class_order], dtype=np.float32)
+            arr = np.asarray([float(rf_probs.get(c, 0.0)) for c in self._class_order], dtype=np.float64)
         else:
-            arr = np.asarray(rf_probs, dtype=np.float32).reshape(-1)
+            arr = np.asarray(rf_probs, dtype=np.float64).reshape(-1)
         if arr.shape != (len(self._class_order),):
             raise ValueError(
                 f"Expected {len(self._class_order)} RF probabilities, got shape {arr.shape}"

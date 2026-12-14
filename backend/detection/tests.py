@@ -1890,3 +1890,65 @@ class Stage2WiringTask3Test(TestCase):
             self.assertIsNone(MLInferenceLog.objects.get(network_event=ev_err1).stage2)
             self.assertEqual(Alert.objects.get(network_event=ev_err1).attack_type, "DOS_DDOS")
             self.assertEqual(Alert.objects.get(network_event=ev_err2).attack_type, "DOS_DDOS")
+
+
+class ReplayHarnessTask5Test(TestCase):
+    """Task 5: 300-flow synthetic replay verifying shadow exactness (<1e-5) and active gating."""
+
+    def test_densest_slice_selection_and_300_flow_replay_exactness(self):
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        from detection.core_ml.inference import classifier
+        from detection.core_ml.stage2 import stage2_runtime
+        from detection.management.commands.replay_cic_features import (
+            run_replay_on_slice,
+            select_densest_attack_slice,
+        )
+
+        labels_probe = np.array([0] * 10 + [1] * 8 + [0] * 12, dtype=np.int64)
+        s_i, e_i, cnt = select_densest_attack_slice(labels_probe, slice_size=10)
+        self.assertEqual(cnt, 8)
+        self.assertLessEqual(s_i, 10)
+        self.assertGreaterEqual(e_i, 18)
+
+        classifier.load()
+        stage2_runtime.load()
+        rng = np.random.default_rng(43)
+        n_flows = 300
+        # Multi-host ordered synthetic traffic around typical feature scales
+        host_pool = [f"198.51.100.{10 + (i % 15)}" for i in range(n_flows)]
+        raw_x = np.abs(
+            rng.normal(
+                loc=np.asarray(stage2_runtime._mean_f64),
+                scale=np.maximum(np.asarray(stage2_runtime._std_f64) * 0.25, 1.0),
+                size=(n_flows, len(stage2_runtime.feature_order)),
+            )
+        ).astype(np.float32)
+        y_synth = np.zeros(n_flows, dtype=np.int64)
+        y_synth[50:120] = 1   # DoS/DDoS cluster
+        y_synth[180:220] = 2  # PortScan cluster
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            res = run_replay_on_slice(
+                raw_features=raw_x,
+                source_ips=host_pool,
+                y_true=y_synth,
+                slice_meta={"start_idx": 0, "end_idx": n_flows, "non_benign_count": 110},
+                output_dir=Path(tmpdir),
+                cleanup=True,
+            )
+            self.assertFalse(res["skew_flagged"])
+            self.assertLess(res["cnn_prob_max_abs_diff"], 1e-5)
+            for pname in ("rf_only", "policy1", "policy2"):
+                self.assertEqual(res["policy_parity"][pname]["agreement_rate"], 1.0)
+                self.assertEqual(res["policy_parity"][pname]["first_5_mismatches"], [])
+
+            act = res["active_summary"]
+            self.assertEqual(act["policy1_label_matches"], n_flows)
+            self.assertEqual(act["gate_or_severity_violations"], 0)
+            self.assertEqual(act["containment_outside_allowlist"], 0)
+            self.assertEqual(act["containment_on_unscored"], 0)
+
+            md_content = Path(res["md_path"]).read_text(encoding="utf-8")
+            self.assertIn("Informational, Slice Only", md_content)
