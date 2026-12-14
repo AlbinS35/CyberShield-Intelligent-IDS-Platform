@@ -8,6 +8,14 @@ Lightweight pull-model Linux firewall agent (`agent/cybershield_agent.py`) that 
 - **Safe defaults:** The agent defaults to **`--dry-run`** (zero firewall calls). You must pass **`--enforce`** explicitly to modify `iptables`.
 - **Hardcoded local safety guards:** Even before invoking `iptables`, the agent re-validates every IP locally with `ipaddress` and refuses RFC1918 private networks (`10/8`, `172.16/12`, `192.168/16`), loopback, link-local, multicast, reserved addresses, and your local `allowlist` CIDRs. Commands are executed via argument lists (`shell=False`), never a shell string.
 
+## Required Allowlist & Limits Configuration
+
+Before running `--enforce`, configure your `allowlist` and caps carefully so automated blocks never sever essential connectivity:
+
+- **Mandatory `allowlist` entries:** Always include your **default gateway/router IP**, **DNS resolvers** (ISP/upstream DNS and internal forwarders), and **critical external services** (e.g., your CyberShield backend IP/hostname if static, banking/tax/compliance portals, NTP, and package mirrors).
+- **Recommended `max_active_rules`:** Set `max_active_rules` to **`200`** (matching the backend's default `AUTO_BLOCK_MAX_ACTIVE=200`) to protect kernel netfilter table size and memory.
+- **Recommended block lifetime:** Keep `AUTO_BLOCK_TTL_MINUTES` at **`60` minutes** (maximum `1440` minutes / 24 hours) so transient dynamic/NAT IPs expire automatically.
+
 ## Quick Setup
 
 1. Register an agent on the CyberShield backend (prints the API key **once**):
