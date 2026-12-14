@@ -1494,3 +1494,63 @@ class AgentPullApiTask2Test(TestCase):
         agent = EnforcementAgent.objects.get(tenant=self.tenant_a, name="edge-fw-02")
         self.assertEqual(agent.api_key_hash, EnforcementAgent.hash_key(raw_key))
         self.assertNotEqual(agent.api_key_hash, raw_key)
+
+    def test_expired_queued_command_skipped_on_poll_failed_sync_and_throttling(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        from detection.agent_api import AgentPollThrottle
+        from detection.models import BlockCommand, IPBlocklist, Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        # Expired QUEUED command is transitioned to EXPIRED on poll
+        expired_cmd = BlockCommand.objects.create(
+            tenant=self.tenant_a,
+            agent=self.agent_a,
+            ip="198.51.100.71",
+            reason="Old block",
+            expires_at=timezone.now() - timedelta(minutes=2),
+            status=BlockCommand.Status.QUEUED,
+        )
+        r_poll = self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_a)
+        self.assertEqual(r_poll.status_code, 200)
+        self.assertEqual(r_poll.data["commands"], [])
+        expired_cmd.refresh_from_db()
+        self.assertEqual(expired_cmd.status, BlockCommand.Status.EXPIRED)
+
+        # FAILED result marks PlaybookExecution=FAILED and deactivates IPBlocklist
+        pb = Playbook.objects.create(
+            tenant=self.tenant_a,
+            name="Fail Sync PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+        eid = execute_playbook(str(pb.id), target_ip="198.51.100.72", dry_run=False)
+        cmd_fail = BlockCommand.objects.get(tenant=self.tenant_a, ip="198.51.100.72")
+        r_fail = self.client.post(
+            f"/api/agent/commands/{cmd_fail.id}/result/",
+            {"status": "FAILED", "result_message": "iptables permission denied"},
+            format="json",
+            HTTP_X_AGENT_KEY=self.raw_key_a,
+        )
+        self.assertEqual(r_fail.status_code, 200)
+        self.assertEqual(
+            PlaybookExecution.objects.get(id=eid).status,
+            PlaybookExecution.ExecStatus.FAILED,
+        )
+        self.assertFalse(IPBlocklist.objects.get(tenant=self.tenant_a, ip_address="198.51.100.72").is_active)
+
+        # Throttling active on agent endpoint (2/minute test override)
+        with patch.object(AgentPollThrottle, "get_rate", return_value="2/minute"):
+            self.assertEqual(
+                self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b).status_code,
+                200,
+            )
+            self.assertEqual(
+                self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b).status_code,
+                429,
+            )
