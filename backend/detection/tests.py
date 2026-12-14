@@ -1554,3 +1554,152 @@ class AgentPullApiTask2Test(TestCase):
                 self.client.get("/api/agent/commands/pending/", HTTP_X_AGENT_KEY=self.raw_key_b).status_code,
                 429,
             )
+
+
+class Stage2RuntimeTask3Test(TestCase):
+    """Task 3: Train-serve skew, policy routing, Redis-down LRU, hash verification, and no buffering of incomplete flows."""
+
+    def test_train_serve_skew_exact_match_with_seq_data(self):
+        import sys
+        from pathlib import Path
+        import numpy as np
+        import pandas as pd
+        from detection.core_ml.stage2 import HostWindowBuffer, Stage2Runtime, build_window_and_mask
+
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from ml_pipeline.seq_data import LazyHostSequenceDataset, build_lazy_host_window_indices
+
+        rt = Stage2Runtime(window_buffer=HostWindowBuffer(redis_url="")).load()
+        rng = np.random.default_rng(123)
+        n_flows = 16
+        # Interleave 13 flows for Host A (crosses W=10 wraparound) and 3 flows for Host B
+        hosts = ["198.51.100.55"] * 5 + ["198.51.100.56"] * 3 + ["198.51.100.55"] * 8
+        raw_mat = rng.uniform(0.0, 500.0, size=(n_flows, len(rt.feature_order))).astype(np.float32)
+
+        scaled_mat = ((raw_mat.astype(np.float64) - rt._mean_f64) / rt._std_f64).astype(np.float32)
+        df = pd.DataFrame({
+            "Source IP": hosts,
+            "_block_key": ["day::0"] * n_flows,
+            "label_int": np.zeros(n_flows, dtype=np.int64),
+        })
+        win_idx, labels = build_lazy_host_window_indices(df, window_size=rt.window_size)
+        ds = LazyHostSequenceDataset(scaled_mat, win_idx, labels)
+
+        tenant_id = "tenant-skew-1"
+        for i in range(n_flows):
+            fdict = {col: float(raw_mat[i, j]) for j, col in enumerate(rt.feature_order)}
+            live_scaled = rt._extract_and_scale(fdict)
+            self.assertIsNotNone(live_scaled)
+            prior = rt.buffer.get_history(tenant_id, hosts[i])
+            live_win, live_mask = build_window_and_mask(
+                prior, live_scaled, window_size=rt.window_size, n_features=len(rt.feature_order)
+            )
+            rt.buffer.append(tenant_id, hosts[i], live_scaled)
+
+            seq_win, seq_mask, _ = ds[i]
+            np.testing.assert_allclose(live_win[0], seq_win.numpy(), rtol=0.0, atol=1e-6)
+            np.testing.assert_array_equal(live_mask[0], seq_mask.numpy())
+
+    def test_policy_routing_rf_only_policy1_policy2_and_real_onnx(self):
+        from unittest.mock import patch
+        import numpy as np
+        from detection.core_ml.stage2 import HostWindowBuffer, Stage2Runtime
+
+        rt = Stage2Runtime(window_buffer=HostWindowBuffer(redis_url="")).load()
+        sample = {col: float(i + 1) for i, col in enumerate(rt.feature_order)}
+
+        def probs_for(label: str, conf: float) -> list[float]:
+            idx = rt.class_order.index(label)
+            rem = (1.0 - conf) / (len(rt.class_order) - 1)
+            arr = [rem] * len(rt.class_order)
+            arr[idx] = conf
+            return arr
+
+        fake_cnn = np.array(probs_for("WEBATTACK", 0.91), dtype=np.float32)
+
+        with patch.object(rt, "_run_cnn", return_value=fake_cnn) as mock_cnn:
+            # rf_only never calls CNN even at low confidence on WEBATTACK
+            r_rf = rt.score("t1", "198.51.100.1", sample, probs_for("WEBATTACK", 0.55), policy="rf_only")
+            self.assertEqual(r_rf["route"], "rf")
+            self.assertEqual(r_rf["label"], "WEBATTACK")
+            mock_cnn.assert_not_called()
+
+            # policy1 accepts BENIGN >= 0.9, rejects DOS_DDOS < 0.9 and PORTSCAN >= 0.98
+            r_p1_ok = rt.score("t1", "198.51.100.1", sample, probs_for("BENIGN", 0.92), policy="policy1")
+            self.assertEqual(r_p1_ok["route"], "rf")
+            mock_cnn.assert_not_called()
+
+            r_p1_low = rt.score("t1", "198.51.100.1", sample, probs_for("DOS_DDOS", 0.85), policy="policy1")
+            self.assertEqual(r_p1_low["route"], "cnn")
+            self.assertEqual(r_p1_low["label"], "WEBATTACK")
+
+            r_p1_ps = rt.score("t1", "198.51.100.1", sample, probs_for("PORTSCAN", 0.98), policy="policy1")
+            self.assertEqual(r_p1_ps["route"], "cnn")
+
+            # policy2 accepts PORTSCAN >= 0.9 (in R) and defers WEBATTACK >= 0.98 (not in R)
+            mock_cnn.reset_mock()
+            r_p2_ps = rt.score("t1", "198.51.100.1", sample, probs_for("PORTSCAN", 0.95), policy="policy2")
+            self.assertEqual(r_p2_ps["route"], "rf")
+            self.assertEqual(r_p2_ps["label"], "PORTSCAN")
+            mock_cnn.assert_not_called()
+
+            r_p2_web = rt.score("t1", "198.51.100.1", sample, probs_for("WEBATTACK", 0.98), policy="policy2")
+            self.assertEqual(r_p2_web["route"], "cnn")
+
+        # Real ONNX forward pass (unmocked) on deferred flow
+        r_real = rt.score("t1", "198.51.100.2", sample, probs_for("PORTSCAN", 0.95), policy="policy1")
+        self.assertEqual(r_real["route"], "cnn")
+        self.assertIn(r_real["label"], rt.class_order)
+        self.assertGreater(r_real["confidence"], 0.0)
+
+    def test_redis_down_lru_fallback_hash_mismatch_and_incomplete_not_buffered(self):
+        import json
+        import shutil
+        from pathlib import Path
+        from unittest.mock import MagicMock
+        from detection.core_ml.inference import MODEL_DIR, ModelArtifactError
+        from detection.core_ml.stage2 import HostWindowBuffer, Stage2Runtime
+
+        # 1. Redis failure -> silent fallback to bounded LRU (never raises)
+        broken_redis = MagicMock()
+        broken_redis.get.side_effect = ConnectionError("redis down")
+        broken_redis.setex.side_effect = ConnectionError("redis down")
+        buf = HostWindowBuffer(max_history=3, ttl_seconds=600, max_hosts_lru=2, redis_client=broken_redis)
+
+        buf.append("t1", "198.51.100.1", [1.0] * 16)
+        buf.append("t1", "198.51.100.1", [2.0] * 16)
+        buf.append("t1", "198.51.100.2", [3.0] * 16)
+        # Touch host .1 via LRU so host .2 becomes oldest and gets evicted when host .3 arrives
+        self.assertEqual(len(buf.get_history("t1", "198.51.100.1")), 2)
+        buf.append("t1", "198.51.100.3", [4.0] * 16)
+        self.assertEqual(buf.get_history("t1", "198.51.100.2"), [])
+        self.assertEqual(len(buf.get_history("t1", "198.51.100.1")), 2)
+
+        # 2. Hash mismatch raises ModelArtifactError (no silent fallback)
+        bad_manifest = Path(MODEL_DIR) / "_test_stage2_bad_manifest.json"
+        orig_manifest = json.loads((Path(MODEL_DIR) / "cnn_bilstm_onnx_manifest.json").read_text(encoding="utf-8"))
+        orig_manifest["onnx_sha256"] = "0" * 64
+        bad_manifest.write_text(json.dumps(orig_manifest), encoding="utf-8")
+        self.addCleanup(lambda: bad_manifest.unlink(missing_ok=True))
+
+        with self.assertRaises(ModelArtifactError) as ctx:
+            Stage2Runtime(manifest_path=bad_manifest.name).load()
+        self.assertIn("SHA-256 mismatch", str(ctx.exception))
+
+        # 3. Incomplete or NaN features are never buffered
+        rt = Stage2Runtime(window_buffer=HostWindowBuffer(redis_url="")).load()
+        incomplete = {col: 1.0 for col in rt.feature_order[:-2]}
+        nan_dict = {col: 1.0 for col in rt.feature_order}
+        nan_dict[rt.feature_order[0]] = float("nan")
+        rf_p = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        res_inc = rt.score("t_inc", "198.51.100.88", incomplete, rf_p, policy="policy1")
+        res_nan = rt.score("t_inc", "198.51.100.88", nan_dict, rf_p, policy="policy1")
+        self.assertEqual(res_inc["label"], "UNSCORED")
+        self.assertTrue(res_inc["features_incomplete"])
+        self.assertIsNone(res_inc["confidence"])
+        self.assertEqual(res_nan["label"], "UNSCORED")
+        self.assertEqual(rt.buffer.get_history("t_inc", "198.51.100.88"), [])
+        _ = shutil  # keep explicit import clean if unused
