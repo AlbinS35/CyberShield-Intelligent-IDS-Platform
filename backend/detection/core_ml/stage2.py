@@ -507,4 +507,38 @@ def get_stage2_policy() -> str:
     return pol if pol in {"policy1", "policy2"} else "policy1"
 
 
+def get_stage2_health_status() -> Dict[str, Any]:
+    """Return Stage-2 health summary (mode, loaded, hash_ok, policy)."""
+    mode = get_stage2_mode()
+    policy = get_stage2_policy()
+    hash_ok = False
+    try:
+        cfg_path = stage2_runtime.cascade_config_path
+        if cfg_path.exists():
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            m_path = stage2_runtime._override_manifest_path or _resolve_model_path(cfg["onnx_manifest"])
+            if m_path.exists():
+                manifest = json.loads(m_path.read_text(encoding="utf-8"))
+                onnx_path = m_path.parent / manifest["onnx_file"]
+                IntrusionClassifier._verify_artifact(
+                    onnx_path, manifest.get("onnx_sha256"), "onnx_model"
+                )
+                hash_ok = True
+    except Exception:
+        hash_ok = False
+
+    if mode in ("shadow", "active") and hash_ok and not stage2_runtime.is_loaded:
+        try:
+            stage2_runtime.load()
+        except Exception:
+            pass
+
+    return {
+        "mode": mode,
+        "loaded": bool(stage2_runtime.is_loaded),
+        "hash_ok": bool(hash_ok),
+        "policy": policy,
+    }
+
+
 stage2_runtime = Stage2Runtime()

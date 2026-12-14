@@ -263,11 +263,14 @@ class IntrusionClassifier:
             except Exception:
                 pass
 
+        from .stage2 import get_stage2_health_status
+
         return {
             "loaded": bool(self.is_loaded),
             "manifest": spec,
             "version": self._model_version if self.is_loaded else manifest_version,
             "hash_ok": bool(hash_ok),
+            "stage2": get_stage2_health_status(),
         }
 
     def load(self, manifest_name: Optional[str] = None) -> bool:
