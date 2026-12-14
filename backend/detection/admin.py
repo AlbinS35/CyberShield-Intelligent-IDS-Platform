@@ -3,7 +3,7 @@ Detection Admin Registration
 """
 
 from django.contrib import admin
-from .models import Alert, Incident, Playbook, PlaybookExecution, IPBlocklist, MLInferenceLog
+from .models import Alert, Incident, Playbook, PlaybookExecution, IPBlocklist, IPAllowlist, MLInferenceLog
 
 
 class AlertInline(admin.TabularInline):
@@ -65,6 +65,14 @@ class IPBlocklistAdmin(admin.ModelAdmin):
     list_filter   = ["is_active", "tenant"]
     search_fields = ["ip_address", "reason"]
     readonly_fields = ["id", "blocked_at"]
+
+
+@admin.register(IPAllowlist)
+class IPAllowlistAdmin(admin.ModelAdmin):
+    list_display  = ["ip_or_cidr", "tenant", "is_active", "created_by", "created_at"]
+    list_filter   = ["is_active", "tenant"]
+    search_fields = ["ip_or_cidr", "reason"]
+    readonly_fields = ["id", "created_at"]
 
 
 @admin.register(MLInferenceLog)

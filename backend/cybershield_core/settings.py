@@ -401,5 +401,15 @@ AUTO_CONTAIN_CLASSES = [
     for c in _raw_auto_contain_classes.split(",")
     if c.strip()
 ]
+AUTO_BLOCK_TTL_MINUTES = max(
+    1,
+    min(1440, config("AUTO_BLOCK_TTL_MINUTES", default=60, cast=int)),
+)
+AUTO_BLOCK_MAX_ACTIVE = max(
+    1,
+    config("AUTO_BLOCK_MAX_ACTIVE", default=200, cast=int),
+)
+_raw_platform_ips = config("PLATFORM_OWN_IPS", default="").strip()
+PLATFORM_OWN_IPS = [p.strip() for p in _raw_platform_ips.replace(",", " ").split() if p.strip()]
 MERKLE_ANCHOR = config("MERKLE_ANCHOR", default="none").strip().lower()
 

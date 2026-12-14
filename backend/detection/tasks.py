@@ -655,30 +655,46 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
         is_dry_run=dry_run,
     )
 
+    from .containment import (
+        _normalize_ip,
+        check_and_enforce_active_block_cap,
+        compute_auto_block_expires_at,
+        is_blockable_ip,
+    )
+
     combined_stdout = []
     combined_stderr = []
     final_exit_code = 0
     ran_simulated = False
 
     try:
-        for raw_cmd in playbook.commands:
-            # ── IP Sanitization: strict validation before any shell substitution ─
-            if target_ip:
-                try:
-                    safe_ip = str(ipaddress.ip_address(target_ip))
-                except ValueError:
-                    logger.error(
-                        f"[Playbook '{playbook.name}'] BLOCKED: target_ip '{target_ip}' "
-                        f"is not a valid IP address. Possible injection attempt. Aborting."
+        safe_ip = "0.0.0.0"
+        if target_ip:
+            allowed, reject_reason = is_blockable_ip(playbook.tenant, target_ip)
+            if not allowed:
+                logger.warning(
+                    f"[Playbook '{playbook.name}'] REJECTED target_ip '{target_ip}': {reject_reason}"
+                )
+                execution.status = PlaybookExecution.ExecStatus.REJECTED
+                execution.stderr = reject_reason
+                execution.completed_at = datetime.now(tz=timezone.utc)
+                execution.save()
+                return str(execution.id)
+            safe_ip = str(_normalize_ip(target_ip))
+
+            if not dry_run:
+                cap_ok, cap_reason = check_and_enforce_active_block_cap(playbook.tenant, safe_ip)
+                if not cap_ok:
+                    logger.warning(
+                        f"[Playbook '{playbook.name}'] REJECTED target_ip '{safe_ip}': {cap_reason}"
                     )
-                    execution.status = PlaybookExecution.ExecStatus.FAILED
-                    execution.stderr = f"Security error: invalid target_ip '{target_ip}' rejected by IP sanitizer."
+                    execution.status = PlaybookExecution.ExecStatus.REJECTED
+                    execution.stderr = cap_reason
                     execution.completed_at = datetime.now(tz=timezone.utc)
                     execution.save()
                     return str(execution.id)
-            else:
-                safe_ip = "0.0.0.0"
 
+        for raw_cmd in playbook.commands:
             # Substitute {ip} placeholder with the validated, normalised IP
             cmd = raw_cmd.format(ip=safe_ip)
             
@@ -738,16 +754,17 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
         execution.completed_at = datetime.now(tz=timezone.utc)
         execution.save()
 
-        # Target IP provided and not dry_run -> register in blocklist
+        # Target IP provided and not dry_run -> register in blocklist with TTL
         if target_ip and not dry_run:
             from .models import IPBlocklist
-            IPBlocklist.objects.get_or_create(
+            IPBlocklist.objects.update_or_create(
                 tenant=playbook.tenant,
-                ip_address=target_ip,
+                ip_address=safe_ip,
                 defaults={
                     "reason":             f"Auto-blocked by playbook: {playbook.name}",
                     "playbook_execution": execution,
                     "is_active":          True,
+                    "expires_at":         compute_auto_block_expires_at(),
                 },
             )
 

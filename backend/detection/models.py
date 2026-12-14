@@ -188,6 +188,7 @@ class PlaybookExecution(models.Model):
         SUCCESS = "SUCCESS", "Success"
         SIMULATED = "SIMULATED", "Simulated"
         FAILED = "FAILED", "Failed"
+        REJECTED = "REJECTED", "Rejected"
         DRY_RUN = "DRY_RUN", "Dry Run"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -295,4 +296,27 @@ class ComplianceReport(models.Model):
 
     def __str__(self):
         return f"[{self.report_type}] {self.title} — {self.status}"
+
+
+class IPAllowlist(models.Model):
+    """Per-tenant (or global) IP/CIDR allowlist entries that automated containment must never block."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    tenant = models.ForeignKey(
+        Tenant, on_delete=models.CASCADE, related_name="ip_allowlist", null=True, blank=True
+    )
+    ip_or_cidr = models.CharField(max_length=64, db_index=True)
+    reason = models.CharField(max_length=500, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "tbl_ip_allowlist"
+        ordering = ["-created_at"]
+        unique_together = [["tenant", "ip_or_cidr"]]
+
+    def __str__(self):
+        scope = self.tenant.slug if self.tenant_id else "GLOBAL"
+        return f"{scope}: {self.ip_or_cidr}"
 

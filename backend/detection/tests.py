@@ -1213,3 +1213,94 @@ class Suricata16WiringTest(TestCase):
                     mock_thread.return_value.start.assert_called_once()
         finally:
             classifier._explainer = orig_exp
+
+
+class ContainmentGuardsTask0Test(TestCase):
+    """Task 0: Verify is_blockable_ip refusals, REJECTED status, expires_at TTL, and active-block cap."""
+
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Guard Org", slug="guard-org")
+        self.other_tenant = Tenant.objects.create(name="Other Guard Org", slug="other-guard-org")
+
+    def test_is_blockable_ip_refuses_all_unsafe_ranges_allowlist_and_platform_ip(self):
+        from django.test import override_settings
+        from detection.containment import is_blockable_ip
+        from detection.models import IPAllowlist
+
+        refused_cases = [
+            "not-an-ip",
+            "",
+            "10.1.2.3",
+            "172.16.5.4",
+            "192.168.1.10",
+            "::ffff:192.168.1.10",
+            "fd00::1",
+            "127.0.0.1",
+            "::1",
+            "169.254.10.20",
+            "fe80::1",
+            "224.0.0.1",
+            "ff02::1",
+            "240.0.0.1",
+            "0.0.0.0",
+        ]
+        for bad_ip in refused_cases:
+            ok, reason = is_blockable_ip(self.tenant, bad_ip)
+            self.assertFalse(ok, f"Expected refusal for {bad_ip}")
+            self.assertTrue(reason)
+
+        # Public external IP allowed
+        self.assertTrue(is_blockable_ip(self.tenant, "198.51.100.44")[0])
+        self.assertTrue(is_blockable_ip(self.tenant, "2606:4700:4700::1111")[0])
+
+        # Per-tenant allowlist (exact & CIDR)
+        IPAllowlist.objects.create(tenant=self.tenant, ip_or_cidr="198.51.100.44", reason="Partner")
+        IPAllowlist.objects.create(tenant=self.tenant, ip_or_cidr="203.0.113.0/24", reason="Office")
+        self.assertFalse(is_blockable_ip(self.tenant, "198.51.100.44")[0])
+        self.assertFalse(is_blockable_ip(self.tenant, "203.0.113.88")[0])
+        # Other tenant is unaffected by tenant-scoped allowlist
+        self.assertTrue(is_blockable_ip(self.other_tenant, "198.51.100.44")[0])
+
+        # Platform's own IP refused
+        with override_settings(PLATFORM_OWN_IPS=["198.51.100.250"]):
+            ok, reason = is_blockable_ip(self.tenant, "198.51.100.250")
+            self.assertFalse(ok)
+            self.assertIn("platform", reason.lower())
+
+    def test_execute_playbook_rejects_unsafe_ips_sets_ttl_and_enforces_cap(self):
+        from datetime import timedelta
+        from django.test import override_settings
+        from django.utils import timezone
+        from detection.models import IPBlocklist, Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        pb = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Guard PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+
+        # Refused RFC1918 IP -> REJECTED with logged reason, no block created
+        with self.assertLogs("cybershield.detection.tasks", level="WARNING"):
+            eid = execute_playbook(str(pb.id), target_ip="192.168.1.50", dry_run=False)
+        ex = PlaybookExecution.objects.get(id=eid)
+        self.assertEqual(ex.status, PlaybookExecution.ExecStatus.REJECTED)
+        self.assertIn("RFC1918", ex.stderr)
+        self.assertFalse(IPBlocklist.objects.filter(tenant=self.tenant, ip_address="192.168.1.50").exists())
+
+        # Valid external IP -> SIMULATED + expires_at clamped to max 1440 min
+        with override_settings(AUTO_BLOCK_TTL_MINUTES=5000):
+            eid_ok = execute_playbook(str(pb.id), target_ip="198.51.100.10", dry_run=False)
+        ex_ok = PlaybookExecution.objects.get(id=eid_ok)
+        self.assertEqual(ex_ok.status, PlaybookExecution.ExecStatus.SIMULATED)
+        blk = IPBlocklist.objects.get(tenant=self.tenant, ip_address="198.51.100.10")
+        self.assertIsNotNone(blk.expires_at)
+        self.assertLessEqual(blk.expires_at, timezone.now() + timedelta(minutes=1441))
+
+        # Per-tenant active block cap=1 -> second distinct IP is REJECTED
+        with override_settings(AUTO_BLOCK_MAX_ACTIVE=1):
+            eid_cap = execute_playbook(str(pb.id), target_ip="198.51.100.11", dry_run=False)
+        ex_cap = PlaybookExecution.objects.get(id=eid_cap)
+        self.assertEqual(ex_cap.status, PlaybookExecution.ExecStatus.REJECTED)
+        self.assertIn("cap", ex_cap.stderr.lower())
