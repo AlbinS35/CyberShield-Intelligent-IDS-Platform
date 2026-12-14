@@ -1703,3 +1703,190 @@ class Stage2RuntimeTask3Test(TestCase):
         self.assertEqual(res_nan["label"], "UNSCORED")
         self.assertEqual(rt.buffer.get_history("t_inc", "198.51.100.88"), [])
         _ = shutil  # keep explicit import clean if unused
+
+
+class Stage2WiringTask3Test(TestCase):
+    """Task 2 & 3: STAGE2_MODE off/shadow/active wiring, error fallback, UNSCORED skip, and /api/health/."""
+
+    def setUp(self):
+        from detection.core_ml.inference import classifier
+        from detection.models import Playbook
+
+        self.tenant = Tenant.objects.create(name="Wire Org", slug="wire-org")
+        classifier.load()
+        self.playbook = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Wire Auto Block",
+            trigger_mode=Playbook.TriggerMode.AUTO,
+            trigger_severity=Alert.Severity.HIGH,
+            commands=["echo DROP {ip}"],
+            is_active=True,
+        )
+        self.complete_flow = {
+            "proto": "TCP",
+            "flow": {
+                "duration": 1.25,
+                "pkts_toserver": 10,
+                "pkts_toclient": 8,
+                "bytes_toserver": 1200,
+                "bytes_toclient": 3200,
+            },
+            "tcp": {"fin": False, "syn": True, "rst": False, "psh": True, "ack": True, "urg": False},
+        }
+
+    def test_stage2_off_shadow_active_and_health(self):
+        import os
+        from unittest.mock import patch
+        import numpy as np
+        from django.test import Client
+        from detection.core_ml.inference import classifier
+        from detection.core_ml.stage2 import HostWindowBuffer, stage2_runtime
+        from detection.models import MLInferenceLog, PlaybookExecution
+        from detection.tasks import classify_network_event
+
+        stage2_runtime._buffer = HostWindowBuffer(redis_url="")
+        stage2_runtime.load()
+
+        # 1. OFF mode -> Stage2 skipped, stage2=None, /api/health/ reports off & hash_ok=True
+        with patch.dict(os.environ, {"STAGE2_MODE": "off", "STAGE2_POLICY": "policy1"}):
+            ev_off = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.10",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data=self.complete_flow,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            with patch.object(classifier, "predict", return_value=("DOS_DDOS", 0.90)):
+                with patch.object(stage2_runtime, "score") as m_sc, patch.object(stage2_runtime, "score_shadow") as m_sh:
+                    classify_network_event(str(ev_off.id))
+                    m_sc.assert_not_called()
+                    m_sh.assert_not_called()
+            self.assertIsNone(MLInferenceLog.objects.get(network_event=ev_off).stage2)
+
+            health_off = Client().get("/api/health/").json()["model"]["stage2"]
+            self.assertEqual(health_off["mode"], "off")
+            self.assertEqual(health_off["policy"], "policy1")
+            self.assertTrue(health_off["hash_ok"])
+
+        # 2. SHADOW mode -> RF predicts PORTSCAN 0.92 (gated), CNN predicts DOS_DDOS 0.92 (HIGH) ->
+        #    one CNN pass records rf_only, policy1, policy2; Alert & containment remain RF-driven!
+        cnn_dos = np.array([0.02, 0.92, 0.02, 0.01, 0.01, 0.01, 0.01], dtype=np.float32)
+        with patch.dict(os.environ, {"STAGE2_MODE": "shadow", "STAGE2_POLICY": "policy1"}):
+            ev_sh = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.11",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data=self.complete_flow,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            with patch.object(classifier, "predict", return_value=("PORTSCAN", 0.92)), \
+                 patch.object(classifier, "get_last_rf_probs", return_value={"PORTSCAN": 0.92, "BENIGN": 0.08}), \
+                 patch.object(stage2_runtime, "_run_cnn", return_value=cnn_dos) as mock_cnn:
+                classify_network_event(str(ev_sh.id))
+                self.assertEqual(mock_cnn.call_count, 1)  # single CNN pass reused for policy1 & policy2
+
+            ev_sh.refresh_from_db()
+            self.assertEqual(ev_sh.ml_classification, "PORTSCAN")
+            alert_sh = Alert.objects.get(network_event=ev_sh)
+            self.assertEqual(alert_sh.attack_type, "PORTSCAN")
+            self.assertTrue(alert_sh.playbook_gated)
+            self.assertEqual(PlaybookExecution.objects.filter(alert=alert_sh).count(), 0)
+
+            s2_log = MLInferenceLog.objects.get(network_event=ev_sh).stage2
+            self.assertEqual(s2_log["mode"], "shadow")
+            self.assertEqual(s2_log["rf_only"]["label"], "PORTSCAN")
+            self.assertEqual(s2_log["rf_only"]["route"], "rf")
+            self.assertEqual(s2_log["policy1"]["label"], "DOS_DDOS")
+            self.assertEqual(s2_log["policy1"]["route"], "cnn")
+            # Under policy2 PORTSCAN 0.92 is in R (>=0.9), so policy2 keeps RF!
+            self.assertEqual(s2_log["policy2"]["label"], "PORTSCAN")
+            self.assertEqual(s2_log["policy2"]["route"], "rf")
+
+        # 3. ACTIVE mode (policy1) -> CNN DOS_DDOS 0.96 drives Alert & triggers containment; health loaded=True
+        with patch.dict(os.environ, {"STAGE2_MODE": "active", "STAGE2_POLICY": "policy1"}):
+            health_act = Client().get("/api/health/").json()["model"]["stage2"]
+            self.assertEqual(health_act["mode"], "active")
+            self.assertEqual(health_act["policy"], "policy1")
+            self.assertTrue(health_act["loaded"])
+            self.assertTrue(health_act["hash_ok"])
+
+            ev_act = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.12",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data=self.complete_flow,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            with patch.object(classifier, "predict", return_value=("PORTSCAN", 0.92)), \
+                 patch.object(classifier, "get_last_rf_probs", return_value={"PORTSCAN": 0.92}), \
+                 patch.object(stage2_runtime, "_run_cnn", return_value=cnn_dos):
+                res_act = classify_network_event(str(ev_act.id))
+            self.assertEqual(res_act["prediction"], "DOS_DDOS")
+            ev_act.refresh_from_db()
+            self.assertEqual(ev_act.ml_classification, "DOS_DDOS")
+            alert_act = Alert.objects.get(network_event=ev_act)
+            self.assertEqual(alert_act.attack_type, "DOS_DDOS")
+            self.assertFalse(alert_act.playbook_gated)
+            self.assertEqual(PlaybookExecution.objects.filter(alert=alert_act).count(), 1)
+
+    def test_stage2_error_fallback_rate_limited_and_unscored_skipped(self):
+        import os
+        from unittest.mock import patch
+        import detection.tasks as det_tasks
+        from detection.core_ml.inference import ModelArtifactError, classifier
+        from detection.core_ml.stage2 import stage2_runtime
+        from detection.models import MLInferenceLog
+        from detection.tasks import classify_network_event
+
+        det_tasks._LAST_STAGE2_ERR_MONO = 0.0
+        with patch.dict(os.environ, {"STAGE2_MODE": "active", "STAGE2_POLICY": "policy1"}):
+            # Incomplete event -> UNSCORED, Stage2 never called
+            ev_inc = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.13",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data={"proto": "TCP", "flow": {"duration": 1.0}},
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            with patch.object(stage2_runtime, "score") as mock_s2:
+                res_inc = classify_network_event(str(ev_inc.id))
+                mock_s2.assert_not_called()
+            self.assertEqual(res_inc["prediction"], "UNSCORED")
+
+            # Two consecutive Stage-2 errors within 60s -> both fall back to RF, log only once!
+            ev_err1 = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.14",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data=self.complete_flow,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            ev_err2 = NetworkEvent.objects.create(
+                tenant=self.tenant,
+                source_ip="198.51.100.15",
+                destination_ip="10.0.0.20",
+                protocol=NetworkEvent.Protocol.TCP,
+                raw_data=self.complete_flow,
+                log_hash="",
+                event_source=NetworkEvent.Source.SURICATA,
+            )
+            with patch.object(classifier, "predict", return_value=("DOS_DDOS", 0.91)), \
+                 patch.object(stage2_runtime, "score", side_effect=ModelArtifactError("bad sha")):
+                with self.assertLogs("cybershield.detection.tasks", level="WARNING") as logs:
+                    classify_network_event(str(ev_err1.id))
+                    classify_network_event(str(ev_err2.id))
+            stage2_warns = [r for r in logs.output if "Falling back to RF" in r]
+            self.assertEqual(len(stage2_warns), 1)
+            self.assertIsNone(MLInferenceLog.objects.get(network_event=ev_err1).stage2)
+            self.assertEqual(Alert.objects.get(network_event=ev_err1).attack_type, "DOS_DDOS")
+            self.assertEqual(Alert.objects.get(network_event=ev_err2).attack_type, "DOS_DDOS")
