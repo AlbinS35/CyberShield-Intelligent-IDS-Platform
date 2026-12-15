@@ -38,8 +38,8 @@ export default function TopBar({ isConnected, onReconnect }) {
   const canSeeHealthBadge = role === 'ORG_MANAGER' || role === 'SYS_ADMIN'
 
   const { data: healthData, isError: healthError } = useQuery({
-    queryKey: ['topbar-health'],
-    queryFn: () => systemAPI.health().then(r => r.data),
+    queryKey: ['topbar-health-detail'],
+    queryFn: () => systemAPI.healthDetail().then(r => r.data),
     enabled: canSeeHealthBadge,
     refetchInterval: 30000,
     retry: 1,

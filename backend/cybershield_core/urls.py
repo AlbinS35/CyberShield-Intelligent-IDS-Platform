@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authentication.permissions import IsSuperAdmin
+from detection.enforcement_views import IsOrgManagerOrSysAdmin
 from detection.views import AlertSourceInfoView, AssetRiskAnalyticsView
 from forensics.views import AlertEscalateToCaseView
 
@@ -35,11 +36,9 @@ def favicon(_request):
     return HttpResponse(status=204)
 
 
-def health_check(_request):
-    """Render health check endpoint — returns 200 OK with DB, ML model, and cache status."""
+def _collect_health_components():
     from django.core.cache import cache
     from django.db import connection
-    from django.http import JsonResponse
     from cybershield_core.cache_backend import ResilientRedisCache
     from detection.core_ml.inference import classifier
 
@@ -70,7 +69,49 @@ def health_check(_request):
         }
 
     model_status = classifier.get_health_status()
-    return JsonResponse({"status": "ok", "db": db_status, "cache": cache_status, "model": model_status})
+    stage2 = model_status.get("stage2") or {}
+    stage2_degraded = (
+        stage2.get("mode", "off") != "off"
+        and (not stage2.get("loaded") or not stage2.get("hash_ok"))
+    )
+    overall = (
+        "ok"
+        if (
+            db_status == "ok"
+            and model_status.get("loaded")
+            and model_status.get("hash_ok")
+            and cache_status.get("status") == "ok"
+            and not stage2_degraded
+        )
+        else "degraded"
+    )
+    return overall, db_status, cache_status, model_status
+
+
+def health_check(_request):
+    """Public Render health check endpoint — minimal status only (no internals)."""
+    from django.http import JsonResponse
+
+    overall, _db_status, _cache_status, _model_status = _collect_health_components()
+    return JsonResponse({"status": overall})
+
+
+class HealthDetailView(APIView):
+    """GET /api/health/detail/ — detailed model, Stage 2, cache, and version diagnostics."""
+
+    permission_classes = [permissions.IsAuthenticated, IsOrgManagerOrSysAdmin]
+
+    def get(self, request):
+        overall, db_status, cache_status, model_status = _collect_health_components()
+        return Response(
+            {
+                "status": overall,
+                "db": db_status,
+                "cache": cache_status,
+                "model": model_status,
+                "version": model_status.get("version"),
+            }
+        )
 
 
 class TriggerSeedView(APIView):
@@ -100,6 +141,7 @@ urlpatterns = [
     path("", api_root, name="api-root"),
     path("favicon.ico", favicon, name="favicon"),
     path("api/health/", health_check, name="health-check"),
+    path("api/health/detail/", HealthDetailView.as_view(), name="health-detail"),
     path("api/seed/", TriggerSeedView.as_view(), name="trigger-seed"),
 
     # ─── Django Admin ────────────────────────────────────────────────────────

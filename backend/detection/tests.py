@@ -1043,11 +1043,29 @@ class Suricata16WiringTest(TestCase):
         import json
         from pathlib import Path
         from django.test import Client, override_settings
+        from rest_framework.test import APIClient
         from detection.core_ml.inference import MODEL_DIR, classifier
 
         self.addCleanup(classifier.load)
-        client = Client()
-        resp = client.get("/api/health/")
+        pub_client = Client()
+        pub_resp = pub_client.get("/api/health/")
+        self.assertEqual(pub_resp.status_code, 200)
+        self.assertEqual(set(pub_resp.json().keys()), {"status"})
+        self.assertIn(pub_resp.json()["status"], ("ok", "degraded"))
+
+        tenant = Tenant.objects.create(name="Health Org", slug="health-org")
+        sys_admin = User.objects.create_user(
+            email="health_adm@test.local",
+            password="StrongPassword!123",
+            first_name="Health",
+            last_name="Admin",
+            role=User.Role.SYS_ADMIN,
+            tenant=tenant,
+        )
+        api_client = APIClient()
+        api_client.force_authenticate(user=sys_admin)
+
+        resp = api_client.get("/api/health/detail/")
         self.assertEqual(resp.status_code, 200)
         payload = resp.json()
         self.assertIn("model", payload)
@@ -1071,7 +1089,11 @@ class Suricata16WiringTest(TestCase):
 
         with override_settings(MODEL_MANIFEST=bad_manifest.name, MODEL_ALLOW_FALLBACK=False):
             classifier._reset_loaded_state()
-            bad_resp = client.get("/api/health/")
+            bad_pub = pub_client.get("/api/health/")
+            self.assertEqual(bad_pub.status_code, 200)
+            self.assertEqual(bad_pub.json(), {"status": "degraded"})
+
+            bad_resp = api_client.get("/api/health/detail/")
             self.assertEqual(bad_resp.status_code, 200)
             bad_model = bad_resp.json()["model"]
             self.assertFalse(bad_model["loaded"])
@@ -1765,7 +1787,17 @@ class Stage2WiringTask3Test(TestCase):
                     m_sh.assert_not_called()
             self.assertIsNone(MLInferenceLog.objects.get(network_event=ev_off).stage2)
 
-            health_off = Client().get("/api/health/").json()["model"]["stage2"]
+            admin_user = User.objects.create_user(
+                email="s2_health_admin@test.local",
+                password="StrongPassword!123",
+                first_name="S2",
+                last_name="Admin",
+                role=User.Role.SYS_ADMIN,
+                tenant=self.tenant,
+            )
+            detail_client = APIClient()
+            detail_client.force_authenticate(user=admin_user)
+            health_off = detail_client.get("/api/health/detail/").json()["model"]["stage2"]
             self.assertEqual(health_off["mode"], "off")
             self.assertEqual(health_off["policy"], "policy1")
             self.assertTrue(health_off["hash_ok"])
@@ -1808,7 +1840,7 @@ class Stage2WiringTask3Test(TestCase):
 
         # 3. ACTIVE mode (policy1) -> CNN DOS_DDOS 0.96 drives Alert & triggers containment; health loaded=True
         with patch.dict(os.environ, {"STAGE2_MODE": "active", "STAGE2_POLICY": "policy1"}):
-            health_act = Client().get("/api/health/").json()["model"]["stage2"]
+            health_act = detail_client.get("/api/health/detail/").json()["model"]["stage2"]
             self.assertEqual(health_act["mode"], "active")
             self.assertEqual(health_act["policy"], "policy1")
             self.assertTrue(health_act["loaded"])
@@ -2722,8 +2754,22 @@ class ContainmentModeHealthTask2Test(TestCase):
         h_resp = self.client.get("/api/health/")
         self.assertEqual(h_resp.status_code, 200)
         h_json = h_resp.json()
-        self.assertIn("cache", h_json)
-        self.assertIn("status", h_json["cache"])
+        self.assertEqual(set(h_json.keys()), {"status"})
+        self.assertIn(h_json["status"], ("ok", "degraded"))
+
+        # /api/health/detail/ denies anonymous & ANALYST, allows ORG_MANAGER & SYS_ADMIN
+        self.assertIn(self.client.get("/api/health/detail/").status_code, (401, 403))
+        self.client.force_authenticate(user=self.analyst)
+        self.assertEqual(self.client.get("/api/health/detail/").status_code, 403)
+        self.client.force_authenticate(user=self.manager)
+        hd_resp = self.client.get("/api/health/detail/")
+        self.assertEqual(hd_resp.status_code, 200)
+        hd_json = hd_resp.json()
+        self.assertIn("cache", hd_json)
+        self.assertIn("status", hd_json["cache"])
+        self.assertIn("version", hd_json)
+        self.assertIn("stage2", hd_json["model"])
+        self.client.force_authenticate(user=None)
 
         # Role gating: unauthenticated & ANALYST denied; ORG_MANAGER & SYS_ADMIN allowed
         self.assertIn(self.client.get("/api/detection/enforcement/mode/").status_code, (401, 403))

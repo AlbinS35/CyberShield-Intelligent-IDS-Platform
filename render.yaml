@@ -1,4 +1,4 @@
-﻿# render.yaml — CyberShield Free-Tier Deployment
+# render.yaml — CyberShield Free-Tier Deployment
 # One Web Service (Uvicorn ASGI): REST + WebSockets + Celery eager mode
 # DB: External Supabase / Neon | Redis: External Upstash
 
@@ -8,6 +8,7 @@ services:
     runtime: python
     region: oregon
     plan: free
+    healthCheckPath: /api/health/
     rootDir: backend
     buildCommand: ./build.sh
     startCommand: uvicorn cybershield_core.asgi:application --host 0.0.0.0 --port $PORT --workers 1

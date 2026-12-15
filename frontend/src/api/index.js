@@ -94,6 +94,7 @@ export const mlAPI = {
 
 export const systemAPI = {
   health: () => api.get('/health/'),
+  healthDetail: () => api.get('/health/detail/'),
   containmentMode: () => api.get('/detection/enforcement/mode/'),
   agents: () => api.get('/detection/enforcement/agents/'),
   blockCommands: () => api.get('/detection/enforcement/commands/'),
