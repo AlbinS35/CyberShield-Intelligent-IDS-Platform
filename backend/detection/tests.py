@@ -2943,3 +2943,74 @@ class EnforcementManagementTask3Test(TestCase):
         )
         self.assertEqual(IPAllowlist.objects.filter(tenant=self.tenant_a).count(), 0)
         self.assertTrue(IPAllowlist.objects.filter(id=allow_b.id).exists())
+
+
+class AllowlistValidationAuditTask2Test(TestCase):
+    """Task 2: CIDR prefix bounds (/16 IPv4, /48 IPv6, /0 rejected for all) & audit log entries."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.tenant = Tenant.objects.create(name="Allow Audit Org", slug="allow-audit")
+        self.manager = User.objects.create_user(
+            email="aa_mgr@test.local",
+            password="StrongPassword!123",
+            first_name="AA",
+            last_name="Mgr",
+            role=User.Role.ORG_MANAGER,
+            tenant=self.tenant,
+        )
+        self.sysadmin = User.objects.create_user(
+            email="aa_adm@test.local",
+            password="StrongPassword!123",
+            first_name="AA",
+            last_name="Adm",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant,
+        )
+
+    def test_cidr_limits_universal_zero_rejection_and_audit_entries(self):
+        import json
+
+        url = "/api/detection/enforcement/allowlist/"
+
+        # 0.0.0.0/0 and ::/0 rejected for BOTH ORG_MANAGER and SYS_ADMIN
+        for actor in (self.manager, self.sysadmin):
+            self.client.force_authenticate(user=actor)
+            for wildcard in ("0.0.0.0/0", "::/0"):
+                resp = self.client.post(url, {"ip_or_cidr": wildcard}, format="json")
+                self.assertEqual(resp.status_code, 400)
+
+        # ORG_MANAGER denied on prefixes shorter than /16 (IPv4) or /48 (IPv6)
+        self.client.force_authenticate(user=self.manager)
+        self.assertEqual(self.client.post(url, {"ip_or_cidr": "10.0.0.0/8"}, format="json").status_code, 403)
+        self.assertEqual(self.client.post(url, {"ip_or_cidr": "2001:db8::/32"}, format="json").status_code, 403)
+
+        # Exact /16 and /48 allowed for ORG_MANAGER and emit ALLOWLIST_ADD audit log
+        with self.assertLogs("cybershield.audit", level="INFO") as cm_add:
+            r_v4 = self.client.post(url, {"ip_or_cidr": "198.51.0.0/16", "reason": "Branch"}, format="json")
+            r_v6 = self.client.post(url, {"ip_or_cidr": "2001:db8:abcd::/48", "reason": "IPv6 site"}, format="json")
+        self.assertEqual(r_v4.status_code, 201)
+        self.assertEqual(r_v6.status_code, 201)
+
+        add_records = [json.loads(rec.getMessage()) for rec in cm_add.records]
+        self.assertEqual(add_records[0]["action"], "ALLOWLIST_ADD")
+        self.assertEqual(add_records[0]["user"], "aa_mgr@test.local")
+        self.assertEqual(add_records[0]["range"], "198.51.0.0/16")
+        self.assertIn("time", add_records[0])
+
+        # Removal emits ALLOWLIST_REMOVE audit log
+        with self.assertLogs("cybershield.audit", level="INFO") as cm_del:
+            r_del = self.client.delete(f"{url}{r_v4.data['id']}/")
+        self.assertEqual(r_del.status_code, 204)
+        del_rec = json.loads(cm_del.records[0].getMessage())
+        self.assertEqual(del_rec["action"], "ALLOWLIST_REMOVE")
+        self.assertEqual(del_rec["user"], "aa_mgr@test.local")
+        self.assertEqual(del_rec["range"], "198.51.0.0/16")
+        self.assertIn("time", del_rec)
+
+        # SYS_ADMIN CAN add shorter prefixes (/8 IPv4 and /32 IPv6)
+        self.client.force_authenticate(user=self.sysadmin)
+        self.assertEqual(self.client.post(url, {"ip_or_cidr": "10.0.0.0/8"}, format="json").status_code, 201)
+        self.assertEqual(self.client.post(url, {"ip_or_cidr": "2001:db8::/32"}, format="json").status_code, 201)
