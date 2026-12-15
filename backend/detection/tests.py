@@ -677,6 +677,9 @@ class SafeClientIPExtractionTest(TestCase):
         self.assertFalse(any(secret_pw in msg for msg in cm.output))
 
     def test_debug_ip_endpoint_requires_sys_admin_and_reports_headers(self):
+        import os
+        from unittest.mock import patch
+
         self.assertEqual(
             self.client.get("/api/auth/debug-ip/").status_code,
             status.HTTP_401_UNAUTHORIZED,
@@ -687,12 +690,19 @@ class SafeClientIPExtractionTest(TestCase):
             status.HTTP_403_FORBIDDEN,
         )
         self.client.force_authenticate(user=self.sys_admin)
-        resp = self.client.get(
-            "/api/auth/debug-ip/",
-            REMOTE_ADDR="10.0.0.2",
-            HTTP_X_FORWARDED_FOR="203.0.113.50",
-            HTTP_X_REAL_IP="203.0.113.50",
-        )
+        # Disabled by default (ENABLE_DEBUG_IP != true)
+        with patch.dict(os.environ, {"ENABLE_DEBUG_IP": "false"}):
+            self.assertEqual(
+                self.client.get("/api/auth/debug-ip/").status_code,
+                status.HTTP_404_NOT_FOUND,
+            )
+        with patch.dict(os.environ, {"ENABLE_DEBUG_IP": "true"}):
+            resp = self.client.get(
+                "/api/auth/debug-ip/",
+                REMOTE_ADDR="10.0.0.2",
+                HTTP_X_FORWARDED_FOR="203.0.113.50",
+                HTTP_X_REAL_IP="203.0.113.50",
+            )
         self.assertEqual(resp.status_code, status.HTTP_200_OK)
         self.assertEqual(resp.data["remote_addr"], "10.0.0.2")
         self.assertEqual(resp.data["x_forwarded_for"], "203.0.113.50")

@@ -3,6 +3,7 @@ Authentication Views
 JWT login, user profile, registration (admin only), tenant listing.
 """
 
+import os
 import requests
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
@@ -112,6 +113,9 @@ class DebugIPHeadersView(APIView):
 
     def get(self, request, *args, **kwargs):
         from django.conf import settings as django_settings
+
+        if os.environ.get("ENABLE_DEBUG_IP", "false").strip().lower() != "true":
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
         return Response(
             {
