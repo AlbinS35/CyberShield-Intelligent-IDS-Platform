@@ -2311,6 +2311,30 @@ class AssetRiskAnalyticsTask1Test(TestCase):
             role=User.Role.INVESTIGATOR,
             tenant=self.tenant_a,
         )
+        self.org_mgr_a = User.objects.create_user(
+            email="risk_mgr@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="Manager",
+            role=User.Role.ORG_MANAGER,
+            tenant=self.tenant_a,
+        )
+        self.sys_admin_a = User.objects.create_user(
+            email="risk_adm@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="Admin",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant_a,
+        )
+        self.no_tenant_user = User.objects.create_user(
+            email="risk_notenant@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="Orphan",
+            role=User.Role.ANALYST,
+            tenant=None,
+        )
 
         self.analyst_b = User.objects.create_user(
             email="risk_b@test.local",
@@ -2327,10 +2351,13 @@ class AssetRiskAnalyticsTask1Test(TestCase):
         from django.utils import timezone
         from core.models import NetworkAsset
 
-        # Auth check
+        # Auth & full role matrix check (ANALYST, INVESTIGATOR, ORG_MANAGER, SYS_ADMIN -> 200; no-tenant -> 403)
         self.assertIn(self.client.get("/api/analytics/asset-risk/?days=30").status_code, (401, 403))
-        self.client.force_authenticate(user=self.investigator_a)
-        self.assertEqual(self.client.get("/api/analytics/asset-risk/?days=30").status_code, 200)
+        for role_user in (self.analyst_a, self.investigator_a, self.org_mgr_a, self.sys_admin_a):
+            self.client.force_authenticate(user=role_user)
+            self.assertEqual(self.client.get("/api/analytics/asset-risk/?days=30").status_code, 200)
+        self.client.force_authenticate(user=self.no_tenant_user)
+        self.assertEqual(self.client.get("/api/analytics/asset-risk/?days=30").status_code, 403)
 
         # 1. Empty data
         self.client.force_authenticate(user=self.analyst_a)
@@ -2562,3 +2589,92 @@ class GeoIPProviderNeutralTask1Test(TestCase):
                 self.assertTrue(dest.exists())
                 self.assertEqual(dest.read_bytes(), b"valid-mmdb-binary-content")
                 self.assertIn("dbip-city-lite.mmdb", upd_out.getvalue())
+
+
+class SeedDemoFirmTask2Test(TestCase):
+    """Task 2: seed_demo_firm refuses without DEMO_SEED_PASSWORD, idempotent, valid chain, no containment."""
+
+    def test_refuses_without_demo_seed_password(self):
+        import os
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+
+        env_clean = {k: v for k, v in os.environ.items() if k != "DEMO_SEED_PASSWORD"}
+        with patch.dict(os.environ, env_clean, clear=True):
+            with self.assertRaises(CommandError):
+                call_command("seed_demo_firm")
+
+    def test_idempotent_valid_chain_no_containment_and_tenant_isolation(self):
+        import os
+        from io import StringIO
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from rest_framework.test import APIClient
+        from core.models import NetworkAsset
+        from detection.models import BlockCommand, IPBlocklist, PlaybookExecution
+        from ingestion.models import NetworkEvent
+        from ingestion.utils import verify_event_chain
+
+        secret_pw = "SyntheticDemoPw!999"
+        with patch.dict(os.environ, {"DEMO_SEED_PASSWORD": secret_pw}):
+            out1 = StringIO()
+            call_command("seed_demo_firm", stdout=out1)
+            self.assertNotIn(secret_pw, out1.getvalue())
+
+            tenant = Tenant.objects.get(slug="demo-ca-firm")
+            self.assertEqual(tenant.name, "Demo CA Firm (synthetic data)")
+            self.assertEqual(User.objects.filter(tenant=tenant).count(), 4)
+            self.assertEqual(NetworkAsset.objects.filter(tenant=tenant).count(), 15)
+            alert_count_1 = Alert.objects.filter(tenant=tenant).count()
+            event_count_1 = NetworkEvent.objects.filter(tenant=tenant).count()
+            self.assertGreaterEqual(alert_count_1, 30)
+            self.assertEqual(alert_count_1, event_count_1)
+            self.assertEqual(PlaybookExecution.objects.filter(alert__tenant=tenant).count(), 0)
+            self.assertEqual(IPBlocklist.objects.filter(tenant=tenant).count(), 0)
+            self.assertEqual(BlockCommand.objects.filter(tenant=tenant).count(), 0)
+
+            # Second run must be completely idempotent
+            out2 = StringIO()
+            call_command("seed_demo_firm", stdout=out2)
+            self.assertNotIn(secret_pw, out2.getvalue())
+            self.assertEqual(Alert.objects.filter(tenant=tenant).count(), alert_count_1)
+            self.assertEqual(NetworkEvent.objects.filter(tenant=tenant).count(), event_count_1)
+            self.assertEqual(User.objects.filter(tenant=tenant).count(), 4)
+            self.assertEqual(NetworkAsset.objects.filter(tenant=tenant).count(), 15)
+            self.assertIn("alerts_created=0", out2.getvalue())
+
+        # Hash chain must verify cleanly
+        chain_res = verify_event_chain(tenant)
+        self.assertTrue(chain_res["valid"], chain_res)
+        self.assertEqual(chain_res["checked_count"], event_count_1)
+
+        # Verify expected burst documentation-range sources and internal port scan exist
+        self.assertTrue(Alert.objects.filter(tenant=tenant, source_ip__startswith="192.0.2.").exists())
+        self.assertTrue(Alert.objects.filter(tenant=tenant, source_ip__startswith="198.51.100.").exists())
+        self.assertTrue(Alert.objects.filter(tenant=tenant, source_ip__startswith="203.0.113.").exists())
+        self.assertTrue(
+            Alert.objects.filter(
+                tenant=tenant, source_ip="10.20.3.30", attack_type=Alert.AttackType.PORTSCAN
+            ).exists()
+        )
+
+        # Tenant isolation check: another tenant sees zero [DEMO] assets or alerts
+        other_tenant = Tenant.objects.create(name="Other CA Firm", slug="other-ca-firm")
+        other_user = User.objects.create_user(
+            email="other@other-ca-firm.local",
+            password="StrongPassword!123",
+            first_name="Other",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=other_tenant,
+        )
+        client = APIClient()
+        client.force_authenticate(user=other_user)
+        r_alerts = client.get("/api/detection/alerts/")
+        self.assertEqual(r_alerts.status_code, 200)
+        items = r_alerts.data.get("results", r_alerts.data)
+        self.assertEqual(len(items), 0)
+        r_risk = client.get("/api/analytics/asset-risk/?days=30")
+        self.assertEqual(r_risk.status_code, 200)
+        self.assertEqual(r_risk.data["top_assets"], [])
