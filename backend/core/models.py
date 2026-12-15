@@ -163,16 +163,53 @@ class NetworkAsset(models.Model):
         MAINTENANCE = "MAINTENANCE", "Under Maintenance"
         COMPROMISED = "COMPROMISED", "Potentially Compromised"
 
+    class Criticality(models.TextChoices):
+        LOW      = "LOW",      "Low"
+        MEDIUM   = "MEDIUM",   "Medium"
+        HIGH     = "HIGH",     "High"
+        CRITICAL = "CRITICAL", "Critical"
+
+    class Source(models.TextChoices):
+        MANUAL = "MANUAL", "Manual"
+        DHCP   = "DHCP",   "DHCP Lease"
+        CSV    = "CSV",    "CSV Register"
+        WAZUH  = "WAZUH",  "Wazuh Agent"
+
     asset_id       = models.BigAutoField(primary_key=True)
     org            = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
         db_column="org_id",
         related_name="assets",
+        null=True,
+        blank=True,
+    )
+    tenant         = models.ForeignKey(
+        "authentication.Tenant",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="network_assets",
     )
     asset_name     = models.CharField(max_length=255, null=False)
     ip_address     = models.CharField(max_length=45, null=False)    # Supports IPv4 + IPv6
-    os_type        = models.CharField(max_length=100, null=False)
+    os_type        = models.CharField(max_length=100, blank=True, default="")
+    mac            = models.CharField(max_length=32, blank=True, default="")
+    hostname       = models.CharField(max_length=255, blank=True, default="")
+    device_label   = models.CharField(max_length=255, blank=True, default="")
+    owner_name     = models.CharField(max_length=255, blank=True, default="")
+    location_label = models.CharField(max_length=255, blank=True, default="")
+    criticality    = models.CharField(
+        max_length=20,
+        choices=Criticality.choices,
+        default=Criticality.MEDIUM,
+    )
+    source         = models.CharField(
+        max_length=32,
+        choices=Source.choices,
+        default=Source.CSV,
+    )
+    last_seen      = models.DateTimeField(null=True, blank=True, db_index=True)
     wazuh_agent_id = models.CharField(
         max_length=100,
         unique=True,
@@ -193,7 +230,17 @@ class NetworkAsset(models.Model):
         indexes = [
             models.Index(fields=["org", "status"]),
             models.Index(fields=["ip_address"]),
+            models.Index(fields=["tenant", "ip_address", "last_seen"]),
         ]
+
+    @property
+    def ip(self) -> str:
+        return self.ip_address
+
+    def save(self, *args, **kwargs):
+        if not self.asset_name:
+            self.asset_name = self.device_label or self.hostname or self.ip_address
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.asset_name} ({self.ip_address}) — {self.status}"

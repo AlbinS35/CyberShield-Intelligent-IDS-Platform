@@ -257,6 +257,68 @@ def enrich_public_ip(ip_str: str, allow_rdap: bool = True) -> Dict[str, Any]:
     }
 
 
+def enrich_internal_ip(
+    tenant: Any,
+    ip_str: str,
+    user_role: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Look up the latest tenant-scoped NetworkAsset for an internal/private IP.
+    Personal data (owner_name) is only returned to INVESTIGATOR, ORG_MANAGER,
+    or SYS_ADMIN (never to ANALYST).
+    """
+    from core.models import NetworkAsset
+
+    asset = None
+    if tenant is not None:
+        asset = (
+            NetworkAsset.objects.filter(tenant=tenant, ip_address=ip_str)
+            .order_by("-last_seen", "-asset_id")
+            .first()
+        )
+
+    role_norm = str(user_role or "").strip().upper()
+    can_see_owner = role_norm in OWNER_VISIBLE_ROLES
+
+    if asset is None:
+        return {
+            "ip": ip_str,
+            "scope": classify_ip_scope(ip_str),
+            "geoip_status": "skipped_internal",
+            "rdap_status": "skipped_internal",
+            "asset_found": False,
+            "asset": None,
+            "owner_visible": can_see_owner,
+            "note": APPROX_NOTE,
+        }
+
+    asset_payload: Dict[str, Any] = {
+        "asset_id": asset.asset_id,
+        "ip": asset.ip_address,
+        "mac": asset.mac or None,
+        "hostname": asset.hostname or None,
+        "device_label": asset.device_label or asset.asset_name,
+        "location_label": asset.location_label or None,
+        "criticality": asset.criticality,
+        "source": asset.source,
+        "status": asset.status,
+        "last_seen": asset.last_seen.isoformat() if asset.last_seen else None,
+    }
+    if can_see_owner:
+        asset_payload["owner_name"] = asset.owner_name or None
+
+    return {
+        "ip": ip_str,
+        "scope": classify_ip_scope(ip_str),
+        "geoip_status": "skipped_internal",
+        "rdap_status": "skipped_internal",
+        "asset_found": True,
+        "asset": asset_payload,
+        "owner_visible": can_see_owner,
+        "note": APPROX_NOTE,
+    }
+
+
 def enrich_ip(
     tenant: Any,
     raw_ip: Any,
@@ -267,8 +329,8 @@ def enrich_ip(
     Unified privacy-safe IP enrichment dispatcher.
 
     - Public IP: optional local GeoIP + lazy cached RDAP (3s timeout, 7-day TTL).
-    - Private/Non-routable IP: NEVER contacts external services; returns status/note
-      plus tenant-scoped NetworkAsset record (hiding owner_name from Analysts).
+    - Private/Non-routable IP: NEVER contacts external services; looks up the
+      latest tenant-scoped NetworkAsset (hiding owner_name from Analysts).
     """
     ip_obj = _parse_and_unwrap_ip(raw_ip)
     if ip_obj is None:
@@ -284,12 +346,4 @@ def enrich_ip(
     if scope == "public":
         return enrich_public_ip(ip_str, allow_rdap=allow_rdap)
 
-    # Private / loopback / link-local / reserved: internal asset lookup only, never external
-    return {
-        "ip": ip_str,
-        "scope": scope,
-        "geoip_status": "skipped_internal",
-        "rdap_status": "skipped_internal",
-        "asset": None,
-        "note": APPROX_NOTE,
-    }
+    return enrich_internal_ip(tenant, ip_str, user_role=user_role)
