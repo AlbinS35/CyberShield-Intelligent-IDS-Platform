@@ -22,10 +22,12 @@ const NAV_CONFIG = {
   SYS_ADMIN: [
     { to: '/admin',                icon: Server,       label: 'Asset Registry' },
     { to: '/admin/playbooks',      icon: BookOpen,     label: 'Playbooks' },
+    { to: '/enforcement',          icon: Shield,       label: 'Enforcement' },
     { to: '/admin/health',         icon: Activity,     label: 'System Health' },
   ],
   ORG_MANAGER: [
     { to: '/org',                  icon: BarChart3,    label: 'Security Metrics' },
+    { to: '/enforcement',          icon: Shield,       label: 'Enforcement' },
     { to: '/org/audit',            icon: ClipboardList, label: 'Audit Trail' },
     { to: '/org/reports',          icon: FileText,     label: 'Compliance Reports' },
   ],

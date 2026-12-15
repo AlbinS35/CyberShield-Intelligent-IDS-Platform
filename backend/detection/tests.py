@@ -2768,3 +2768,132 @@ class ContainmentModeHealthTask2Test(TestCase):
         self.assertEqual(r_stale.status_code, 200)
         self.assertEqual(r_stale.data["mode"], "simulated")
         self.assertFalse(r_stale.data["agent_connected"])
+
+
+class EnforcementManagementTask3Test(TestCase):
+    """Task 3: tenant-isolated agents, block commands, and IP allowlist management."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="Enforce Org A", slug="enf-a")
+        self.tenant_b = Tenant.objects.create(name="Enforce Org B", slug="enf-b")
+        self.analyst_a = User.objects.create_user(
+            email="enf_ana@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_a,
+        )
+        self.manager_a = User.objects.create_user(
+            email="enf_mgr@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Manager",
+            role=User.Role.ORG_MANAGER,
+            tenant=self.tenant_a,
+        )
+        self.admin_b = User.objects.create_user(
+            email="enf_adm_b@test.local",
+            password="StrongPassword!123",
+            first_name="B",
+            last_name="Admin",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant_b,
+        )
+
+    def test_agents_commands_allowlist_rbac_isolation_and_no_key_leak(self):
+        import json
+        from datetime import timedelta
+        from django.utils import timezone
+        from detection.models import BlockCommand, EnforcementAgent, IPAllowlist
+
+        agent_a = EnforcementAgent.objects.create(
+            tenant=self.tenant_a,
+            name="ca-gw-a",
+            api_key_hash=EnforcementAgent.hash_key("raw-key-a-secret"),
+            last_seen=timezone.now(),
+            is_active=True,
+        )
+        agent_b = EnforcementAgent.objects.create(
+            tenant=self.tenant_b,
+            name="ca-gw-b",
+            api_key_hash=EnforcementAgent.hash_key("raw-key-b-secret"),
+            last_seen=timezone.now(),
+            is_active=True,
+        )
+        BlockCommand.objects.create(
+            tenant=self.tenant_a,
+            agent=agent_a,
+            ip="198.51.100.10",
+            reason="DoS burst",
+            expires_at=timezone.now() + timedelta(minutes=30),
+            status=BlockCommand.Status.APPLIED,
+        )
+        BlockCommand.objects.create(
+            tenant=self.tenant_b,
+            agent=agent_b,
+            ip="203.0.113.99",
+            reason="Tenant B secret",
+            expires_at=timezone.now() + timedelta(minutes=30),
+            status=BlockCommand.Status.QUEUED,
+        )
+        allow_b = IPAllowlist.objects.create(
+            tenant=self.tenant_b,
+            ip_or_cidr="192.0.2.50",
+            reason="Tenant B GW",
+        )
+
+        # ANALYST denied on all enforcement endpoints
+        self.client.force_authenticate(user=self.analyst_a)
+        for ep in ("agents", "commands", "allowlist"):
+            self.assertEqual(self.client.get(f"/api/detection/enforcement/{ep}/").status_code, 403)
+
+        # ORG_MANAGER A sees only tenant A rows and ZERO key hashes
+        self.client.force_authenticate(user=self.manager_a)
+        r_agents = self.client.get("/api/detection/enforcement/agents/")
+        self.assertEqual(r_agents.status_code, 200)
+        self.assertEqual([a["name"] for a in r_agents.data], ["ca-gw-a"])
+        dumped = json.dumps(r_agents.data)
+        self.assertNotIn("api_key", dumped)
+        self.assertNotIn(agent_a.api_key_hash, dumped)
+
+        r_cmds = self.client.get("/api/detection/enforcement/commands/")
+        self.assertEqual(r_cmds.status_code, 200)
+        self.assertEqual([c["ip"] for c in r_cmds.data], ["198.51.100.10"])
+
+        # Allowlist validation, duplicate 409, create 201, cross-tenant delete 404, own delete 204
+        r_bad = self.client.post(
+            "/api/detection/enforcement/allowlist/",
+            {"ip_or_cidr": "not-an-ip"},
+            format="json",
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        r_add = self.client.post(
+            "/api/detection/enforcement/allowlist/",
+            {"ip_or_cidr": "203.0.113.0/24", "reason": "GST portal"},
+            format="json",
+        )
+        self.assertEqual(r_add.status_code, 201)
+        created_id = r_add.data["id"]
+
+        r_dup = self.client.post(
+            "/api/detection/enforcement/allowlist/",
+            {"ip_or_cidr": "203.0.113.0/24"},
+            format="json",
+        )
+        self.assertEqual(r_dup.status_code, 409)
+
+        self.assertEqual(
+            self.client.delete(f"/api/detection/enforcement/allowlist/{allow_b.id}/").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/detection/enforcement/allowlist/{created_id}/").status_code,
+            204,
+        )
+        self.assertEqual(IPAllowlist.objects.filter(tenant=self.tenant_a).count(), 0)
+        self.assertTrue(IPAllowlist.objects.filter(id=allow_b.id).exists())

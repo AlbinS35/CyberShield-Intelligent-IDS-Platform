@@ -26,6 +26,7 @@ import ForensicTimeline    from './pages/Investigator/ForensicTimeline'
 import AssetRegistry       from './pages/Admin/AssetRegistry'
 import PlaybookManager     from './pages/Admin/PlaybookManager'
 import SystemHealth        from './pages/Admin/SystemHealth'
+import Enforcement         from './pages/Admin/Enforcement'
 
 import SecurityMetrics     from './pages/Management/SecurityMetrics'
 import AuditTrail          from './pages/Management/AuditTrail'
@@ -97,6 +98,13 @@ export default function App() {
                 <Route path="/org"                   element={<SecurityMetrics />} />
                 <Route path="/org/audit"             element={<AuditTrail />} />
                 <Route path="/org/reports"           element={<ComplianceReports />} />
+              </Route>
+            </Route>
+
+            {/* Shared Org Manager + Sys Admin Enforcement View */}
+            <Route element={<ProtectedRoute roles={[ROLES.ORG_MANAGER, ROLES.SYS_ADMIN, ROLES.SUPER_ADMIN]} />}>
+              <Route element={<DashboardLayout />}>
+                <Route path="/enforcement"           element={<Enforcement />} />
               </Route>
             </Route>
 

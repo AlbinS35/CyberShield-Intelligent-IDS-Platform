@@ -95,6 +95,11 @@ export const mlAPI = {
 export const systemAPI = {
   health: () => api.get('/health/'),
   containmentMode: () => api.get('/detection/enforcement/mode/'),
+  agents: () => api.get('/detection/enforcement/agents/'),
+  blockCommands: () => api.get('/detection/enforcement/commands/'),
+  allowlist: () => api.get('/detection/enforcement/allowlist/'),
+  addAllowlist: (data) => api.post('/detection/enforcement/allowlist/', data),
+  removeAllowlist: (id) => api.delete(`/detection/enforcement/allowlist/${id}/`),
 }
 
 export const ingestionAPI = {
