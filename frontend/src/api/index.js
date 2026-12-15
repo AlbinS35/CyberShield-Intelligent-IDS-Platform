@@ -92,6 +92,11 @@ export const mlAPI = {
   stats: () => api.get('/detection/ml/stats/'),
 }
 
+export const systemAPI = {
+  health: () => api.get('/health/'),
+  containmentMode: () => api.get('/detection/enforcement/mode/'),
+}
+
 export const ingestionAPI = {
   syncWazuh: () => api.post('/ingestion/wazuh/sync/'),
   syncLogs:  (p) => api.get('/ingestion/sync-logs/', { params: p }),

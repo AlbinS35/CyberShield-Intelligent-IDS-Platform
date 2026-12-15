@@ -2678,3 +2678,93 @@ class SeedDemoFirmTask2Test(TestCase):
         r_risk = client.get("/api/analytics/asset-risk/?days=30")
         self.assertEqual(r_risk.status_code, 200)
         self.assertEqual(r_risk.data["top_assets"], [])
+
+
+class ContainmentModeHealthTask2Test(TestCase):
+    """Task 2: /api/health/ exposes cache state & /api/detection/enforcement/mode/ is tenant-scoped."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="Mode Org A", slug="mode-a")
+        self.tenant_b = Tenant.objects.create(name="Mode Org B", slug="mode-b")
+        self.analyst = User.objects.create_user(
+            email="mode_analyst@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_a,
+        )
+        self.manager = User.objects.create_user(
+            email="mode_mgr@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Mgr",
+            role=User.Role.ORG_MANAGER,
+            tenant=self.tenant_a,
+        )
+        self.sysadmin = User.objects.create_user(
+            email="mode_adm@test.local",
+            password="StrongPassword!123",
+            first_name="A",
+            last_name="Adm",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant_a,
+        )
+
+    def test_health_includes_cache_and_containment_mode_endpoint(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from detection.models import EnforcementAgent
+
+        h_resp = self.client.get("/api/health/")
+        self.assertEqual(h_resp.status_code, 200)
+        h_json = h_resp.json()
+        self.assertIn("cache", h_json)
+        self.assertIn("status", h_json["cache"])
+
+        # Role gating: unauthenticated & ANALYST denied; ORG_MANAGER & SYS_ADMIN allowed
+        self.assertIn(self.client.get("/api/detection/enforcement/mode/").status_code, (401, 403))
+        self.client.force_authenticate(user=self.analyst)
+        self.assertEqual(self.client.get("/api/detection/enforcement/mode/").status_code, 403)
+
+        # Agent in tenant B must NOT make tenant A connected
+        EnforcementAgent.objects.create(
+            tenant=self.tenant_b,
+            name="b-agent",
+            api_key_hash=EnforcementAgent.hash_key("secret-b-key"),
+            last_seen=timezone.now(),
+            is_active=True,
+        )
+
+        self.client.force_authenticate(user=self.manager)
+        r_sim = self.client.get("/api/detection/enforcement/mode/")
+        self.assertEqual(r_sim.status_code, 200)
+        self.assertEqual(r_sim.data["mode"], "simulated")
+        self.assertFalse(r_sim.data["agent_connected"])
+        self.assertNotIn("api_key_hash", r_sim.data)
+
+        # Recent active agent in tenant A -> mode="agent"
+        agent_a = EnforcementAgent.objects.create(
+            tenant=self.tenant_a,
+            name="a-agent",
+            api_key_hash=EnforcementAgent.hash_key("secret-a-key"),
+            last_seen=timezone.now() - timedelta(minutes=1),
+            is_active=True,
+        )
+        self.client.force_authenticate(user=self.sysadmin)
+        r_conn = self.client.get("/api/detection/enforcement/mode/")
+        self.assertEqual(r_conn.status_code, 200)
+        self.assertEqual(r_conn.data["mode"], "agent")
+        self.assertTrue(r_conn.data["agent_connected"])
+        self.assertEqual(r_conn.data["agent_name"], "a-agent")
+
+        # Stale agent (>5 min) falls back to simulated
+        agent_a.last_seen = timezone.now() - timedelta(minutes=10)
+        agent_a.save(update_fields=["last_seen"])
+        r_stale = self.client.get("/api/detection/enforcement/mode/")
+        self.assertEqual(r_stale.status_code, 200)
+        self.assertEqual(r_stale.data["mode"], "simulated")
+        self.assertFalse(r_stale.data["agent_connected"])

@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { Bell, Wifi, WifiOff, X, AlertTriangle, Shield, Clock, ArrowLeft, Home, RefreshCw } from 'lucide-react'
+import { Bell, Wifi, WifiOff, X, AlertTriangle, Shield, Clock, ArrowLeft, Home, RefreshCw, Activity } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useQuery } from '@tanstack/react-query'
-import { alertsAPI } from '../../api'
+import { alertsAPI, systemAPI } from '../../api'
 import { format } from 'date-fns'
 import { clsx } from 'clsx'
 import { useNavigate } from 'react-router-dom'
@@ -28,10 +28,30 @@ export default function TopBar({ isConnected, onReconnect }) {
   const now = useRealTimeClock()
   const [notifOpen, setNotifOpen] = useState(false)
   const [offlineOpen, setOfflineOpen] = useState(false)
+  const [healthOpen, setHealthOpen] = useState(false)
   const [seenCount,  setSeenCount]  = useState(0)
   const notifRef  = useRef(null)
   const offlineRef = useRef(null)
+  const healthRef = useRef(null)
   const navigate = useNavigate()
+  const role = user?.role ? user.role.toUpperCase() : ''
+  const canSeeHealthBadge = role === 'ORG_MANAGER' || role === 'SYS_ADMIN'
+
+  const { data: healthData, isError: healthError } = useQuery({
+    queryKey: ['topbar-health'],
+    queryFn: () => systemAPI.health().then(r => r.data),
+    enabled: canSeeHealthBadge,
+    refetchInterval: 30000,
+    retry: 1,
+  })
+
+  const { data: containmentData, isError: containmentError } = useQuery({
+    queryKey: ['topbar-containment-mode'],
+    queryFn: () => systemAPI.containmentMode().then(r => r.data),
+    enabled: canSeeHealthBadge,
+    refetchInterval: 30000,
+    retry: 1,
+  })
 
   // Fetch recent alerts for notification panel
   const { data: alertsData } = useQuery({
@@ -47,6 +67,7 @@ export default function TopBar({ isConnected, onReconnect }) {
     const handler = (e) => {
       if (notifRef.current  && !notifRef.current.contains(e.target))  setNotifOpen(false)
       if (offlineRef.current && !offlineRef.current.contains(e.target)) setOfflineOpen(false)
+      if (healthRef.current && !healthRef.current.contains(e.target)) setHealthOpen(false)
     }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
@@ -55,12 +76,47 @@ export default function TopBar({ isConnected, onReconnect }) {
   const handleBellClick = () => {
     setNotifOpen(o => !o)
     setOfflineOpen(false)
+    setHealthOpen(false)
     if (!notifOpen) setSeenCount(alerts.length)
   }
 
   const handleOfflineClick = () => {
     setOfflineOpen(o => !o)
     setNotifOpen(false)
+    setHealthOpen(false)
+  }
+
+  const handleHealthClick = () => {
+    setHealthOpen(o => !o)
+    setNotifOpen(false)
+    setOfflineOpen(false)
+  }
+
+  const stage2 = healthData?.model?.stage2
+  const cacheInfo = healthData?.cache
+  const healthLevel = (() => {
+    if (!healthData && !healthError) return 'amber'
+    if (healthError || !healthData || healthData.db !== 'ok' || !healthData.model?.loaded || !healthData.model?.hash_ok) {
+      return 'red'
+    }
+    if (
+      cacheInfo?.status === 'degraded' ||
+      (stage2?.mode && stage2.mode !== 'off' && (!stage2.loaded || !stage2.hash_ok))
+    ) {
+      return 'amber'
+    }
+    return 'green'
+  })()
+
+  const badgeStyles = {
+    green: 'bg-cyber-green/10 text-cyber-green border-cyber-green/30 hover:bg-cyber-green/20',
+    amber: 'bg-amber-500/10 text-amber-300 border-amber-500/30 hover:bg-amber-500/20',
+    red:   'bg-red-500/10 text-red-400 border-red-500/30 hover:bg-red-500/20',
+  }
+  const dotStyles = {
+    green: 'bg-cyber-green',
+    amber: 'bg-amber-400',
+    red:   'bg-red-500',
   }
 
   return (
@@ -91,6 +147,71 @@ export default function TopBar({ isConnected, onReconnect }) {
 
       {/* Right: status + bell */}
       <div className="flex items-center gap-4">
+
+        {canSeeHealthBadge && (
+          <div className="relative" ref={healthRef}>
+            <button
+              onClick={handleHealthClick}
+              className={clsx(
+                'flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-all duration-200 font-mono',
+                badgeStyles[healthLevel]
+              )}
+              title="System & Containment Status"
+            >
+              <span className={clsx('w-2 h-2 rounded-full', dotStyles[healthLevel])} />
+              <Activity className="w-3.5 h-3.5" />
+              <span>{healthLevel === 'green' ? 'HEALTHY' : healthLevel === 'amber' ? 'DEGRADED' : 'ALERT'}</span>
+            </button>
+
+            {healthOpen && (
+              <div
+                className="absolute right-0 top-10 w-80 rounded-xl border border-navy-700 shadow-2xl overflow-hidden z-50"
+                style={{ background: 'rgba(13,17,25,0.98)', backdropFilter: 'blur(16px)' }}
+              >
+                <div className="px-4 py-3 border-b border-navy-700 flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase text-white">Platform Health</span>
+                  <button onClick={() => setHealthOpen(false)} className="text-gray-500 hover:text-gray-300 p-1">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="p-4 space-y-2.5 text-[11px] font-mono">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-gray-500">Model:</span>
+                    <span className={healthData?.model?.loaded && healthData?.model?.hash_ok ? 'text-cyber-green' : 'text-red-400'}>
+                      {healthError
+                        ? 'Health check failed'
+                        : healthData?.model?.loaded
+                          ? `Loaded (${healthData.model.version || 'ok'}${healthData.model.hash_ok ? '' : ', hash mismatch'})`
+                          : 'Not loaded'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-gray-500">Stage 2:</span>
+                    <span className="text-gray-200">
+                      {stage2 ? `${stage2.mode} (${stage2.policy}, ${stage2.loaded ? 'loaded' : 'idle'})` : 'unavailable'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-gray-500">Cache:</span>
+                    <span className={cacheInfo?.status === 'degraded' ? 'text-amber-300' : 'text-gray-200'}>
+                      {cacheInfo ? `${cacheInfo.backend} (${cacheInfo.status})` : 'unavailable'}
+                    </span>
+                  </div>
+                  <div className="pt-1 border-t border-navy-800 space-y-1">
+                    <div className="text-gray-500">Containment mode:</div>
+                    <div className={containmentData?.agent_connected ? 'text-cyber-green' : 'text-amber-300'}>
+                      {containmentError
+                        ? 'Status unavailable'
+                        : containmentData?.agent_connected
+                          ? `Agent connected, last seen ${containmentData.last_seen ? format(new Date(containmentData.last_seen), 'dd MMM HH:mm:ss') : 'recently'}`
+                          : 'Simulated (no enforcement agent connected)'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* ── WebSocket / Connection Indicator ── */}
         <div className="relative" ref={offlineRef}>

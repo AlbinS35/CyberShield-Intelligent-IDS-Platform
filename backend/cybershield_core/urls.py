@@ -36,9 +36,11 @@ def favicon(_request):
 
 
 def health_check(_request):
-    """Render health check endpoint — returns 200 OK with DB and ML model status."""
+    """Render health check endpoint — returns 200 OK with DB, ML model, and cache status."""
+    from django.core.cache import cache
     from django.db import connection
     from django.http import JsonResponse
+    from cybershield_core.cache_backend import ResilientRedisCache
     from detection.core_ml.inference import classifier
 
     try:
@@ -47,8 +49,28 @@ def health_check(_request):
     except Exception:
         db_status = "error"
 
+    if isinstance(cache, ResilientRedisCache):
+        if cache._circuit_is_open():
+            cache_status = {"backend": "redis", "status": "degraded"}
+        else:
+            try:
+                cache.get("__cybershield_health__")
+                degraded = cache._circuit_is_open()
+                cache_status = {
+                    "backend": "redis",
+                    "status": "degraded" if degraded else "ok",
+                }
+            except Exception:
+                cache_status = {"backend": "redis", "status": "degraded"}
+    else:
+        backend_name = type(cache).__name__.lower()
+        cache_status = {
+            "backend": "locmem" if "locmem" in backend_name else backend_name,
+            "status": "ok",
+        }
+
     model_status = classifier.get_health_status()
-    return JsonResponse({"status": "ok", "db": db_status, "model": model_status})
+    return JsonResponse({"status": "ok", "db": db_status, "cache": cache_status, "model": model_status})
 
 
 class TriggerSeedView(APIView):

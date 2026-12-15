@@ -9,6 +9,7 @@ from .views import (
     PlaybookExecutionViewSet, IPBlocklistViewSet, MLModelStatsView,
     ComplianceReportViewSet,
 )
+from .enforcement_views import ContainmentModeView
 
 router = DefaultRouter()
 router.register("alerts", AlertViewSet, basename="alerts")
@@ -22,4 +23,5 @@ urlpatterns = [
     path("", include(router.urls)),
     # GET /api/detection/ml/stats/
     path("ml/stats/", MLModelStatsView.as_view(), name="ml-stats"),
+    path("enforcement/mode/", ContainmentModeView.as_view(), name="enforcement-mode"),
 ]
