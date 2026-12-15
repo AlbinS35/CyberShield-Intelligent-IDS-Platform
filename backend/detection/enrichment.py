@@ -82,9 +82,10 @@ def classify_ip_scope(raw_ip: Any) -> str:
 
 
 def _get_geoip_dir() -> Optional[Path]:
-    raw = os.environ.get("GEOIP_PATH", "").strip()
-    if not raw and settings.configured:
+    if settings.configured:
         raw = str(getattr(settings, "GEOIP_PATH", "") or "").strip()
+    else:
+        raw = os.environ.get("GEOIP_PATH", "").strip()
     if not raw:
         return None
     p = Path(raw)

@@ -100,9 +100,12 @@ class Command(BaseCommand):
         parser.add_argument("--geoip-path", default=None, help="Target GEOIP_PATH directory")
 
     def handle(self, *args, **options):
-        raw_dir = options["geoip_path"] or os.environ.get("GEOIP_PATH", "").strip()
-        if not raw_dir and settings.configured:
-            raw_dir = str(getattr(settings, "GEOIP_PATH", "") or "").strip()
+        raw_dir = options["geoip_path"]
+        if not raw_dir:
+            if settings.configured:
+                raw_dir = str(getattr(settings, "GEOIP_PATH", "") or "").strip()
+            else:
+                raw_dir = os.environ.get("GEOIP_PATH", "").strip()
         if not raw_dir:
             raise CommandError("GEOIP_PATH is not configured; set GEOIP_PATH or pass --geoip-path.")
 
