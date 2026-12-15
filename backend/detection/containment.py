@@ -67,24 +67,48 @@ def get_platform_own_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Ne
     return networks
 
 
+def get_private_block_allowed_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """
+    Collect explicitly allowed private (RFC1918/ULA) lab CIDRs from settings/env.
+    Defaults to EMPTY in production.
+    """
+    candidates: list[str] = []
+    env_val = os.environ.get("PRIVATE_BLOCK_ALLOWED_CIDRS", "").strip()
+    if env_val:
+        candidates.extend(p.strip() for p in env_val.replace(",", " ").split() if p.strip())
+    elif settings.configured and hasattr(settings, "PRIVATE_BLOCK_ALLOWED_CIDRS"):
+        val = getattr(settings, "PRIVATE_BLOCK_ALLOWED_CIDRS")
+        if isinstance(val, str):
+            candidates.extend(p.strip() for p in val.replace(",", " ").split() if p.strip())
+        elif isinstance(val, Iterable):
+            candidates.extend(str(p).strip() for p in val if str(p).strip())
+
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for item in candidates:
+        try:
+            networks.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            continue
+    return networks
+
+
 def is_blockable_ip(tenant, ip: object) -> Tuple[bool, str]:
     """
     Validate whether `ip` is safe to auto-block for `tenant`.
 
-    Refuses:
+    Always refuses:
       - invalid or empty IP syntax
       - unspecified (0.0.0.0, ::)
       - loopback (127.0.0.0/8, ::1)
       - link-local (169.254.0.0/16, fe80::/10)
       - multicast (224.0.0.0/4, ff00::/8)
       - reserved (240.0.0.0/4, etc.)
-      - private RFC1918 (10/8, 172.16/12, 192.168/16) and IPv6 ULA (fc00::/7)
       - platform's own configured addresses
       - per-tenant (or global) IPAllowlist entries
 
-    Note: Checks RFC1918/ULA explicitly rather than relying solely on Python 3.11+
-    `ip_obj.is_private`, which marks IETF documentation ranges (RFC 5737 TEST-NET)
-    as private.
+    Private RFC1918 (10/8, 172.16/12, 192.168/16) and IPv6 ULA (fc00::/7) are
+    refused by default unless the IP falls inside PRIVATE_BLOCK_ALLOWED_CIDRS
+    (lab/isolated mode only) AND passes all always-refused checks above.
     """
     try:
         ip_obj = _normalize_ip(ip)
@@ -101,13 +125,6 @@ def is_blockable_ip(tenant, ip: object) -> Tuple[bool, str]:
         return False, f"Refused multicast IP {ip_obj}"
     if ip_obj.is_reserved:
         return False, f"Refused reserved IP {ip_obj}"
-
-    if isinstance(ip_obj, ipaddress.IPv4Address):
-        if any(ip_obj in net for net in RFC1918_V4_NETWORKS):
-            return False, f"Refused private RFC1918 IP {ip_obj}"
-    else:
-        if ip_obj in RFC4193_V6_ULA:
-            return False, f"Refused private IPv6 ULA address {ip_obj}"
 
     for own_net in get_platform_own_networks():
         if ip_obj.version == own_net.version and ip_obj in own_net:
@@ -128,6 +145,17 @@ def is_blockable_ip(tenant, ip: object) -> Tuple[bool, str]:
             continue
         if ip_obj.version == net.version and ip_obj in net:
             return False, f"Refused allowlisted IP {ip_obj} (matched {entry.ip_or_cidr})"
+
+    is_priv_rfc = (
+        any(ip_obj in net for net in RFC1918_V4_NETWORKS)
+        if isinstance(ip_obj, ipaddress.IPv4Address)
+        else (ip_obj in RFC4193_V6_ULA)
+    )
+    if is_priv_rfc:
+        lab_nets = get_private_block_allowed_networks()
+        if not any(ip_obj.version == net.version and ip_obj in net for net in lab_nets):
+            label = "private RFC1918 IP" if ip_obj.version == 4 else "private IPv6 ULA address"
+            return False, f"Refused {label} {ip_obj}"
 
     return True, "ok"
 

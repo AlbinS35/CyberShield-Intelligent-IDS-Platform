@@ -412,6 +412,10 @@ AUTO_BLOCK_MAX_ACTIVE = max(
 )
 _raw_platform_ips = config("PLATFORM_OWN_IPS", default="").strip()
 PLATFORM_OWN_IPS = [p.strip() for p in _raw_platform_ips.replace(",", " ").split() if p.strip()]
+_raw_private_block_cidrs = config("PRIVATE_BLOCK_ALLOWED_CIDRS", default="").strip()
+PRIVATE_BLOCK_ALLOWED_CIDRS = [
+    c.strip() for c in _raw_private_block_cidrs.replace(",", " ").split() if c.strip()
+]
 _raw_stage2_mode = config("STAGE2_MODE", default="off").strip().lower()
 STAGE2_MODE = _raw_stage2_mode if _raw_stage2_mode in {"off", "shadow", "active"} else "off"
 _raw_stage2_policy = config("STAGE2_POLICY", default="policy1").strip().lower()

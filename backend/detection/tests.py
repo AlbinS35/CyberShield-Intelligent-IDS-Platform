@@ -2163,3 +2163,36 @@ class IPEnrichmentTask4Test(TestCase):
         self.client.force_authenticate(user=self.analyst_b)
         r_cross = self.client.get(f"/api/alerts/{alert_priv.id}/source-info/")
         self.assertEqual(r_cross.status_code, 404)
+
+
+class LabModePrivateCidrsTask1Test(TestCase):
+    """Task 1: PRIVATE_BLOCK_ALLOWED_CIDRS allows scoped RFC1918 lab CIDRs while keeping all safety invariants."""
+
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Lab Org", slug="lab-org")
+
+    def test_default_empty_refuses_private_and_lab_cidr_preserves_always_refused(self):
+        from django.test import override_settings
+        from detection.containment import is_blockable_ip
+        from detection.models import IPAllowlist
+
+        # Default EMPTY setting refuses private RFC1918 IPs
+        self.assertFalse(is_blockable_ip(self.tenant, "192.168.56.20")[0])
+        self.assertFalse(is_blockable_ip(self.tenant, "10.0.0.5")[0])
+
+        IPAllowlist.objects.create(tenant=self.tenant, ip_or_cidr="192.168.56.10", reason="Lab host")
+        with override_settings(
+            PRIVATE_BLOCK_ALLOWED_CIDRS=["192.168.56.0/24", "127.0.0.0/8"],
+            PLATFORM_OWN_IPS=["192.168.56.2"],
+        ):
+            # Attacker IP inside allowed lab CIDR becomes blockable
+            self.assertTrue(is_blockable_ip(self.tenant, "192.168.56.50")[0])
+            # Other private RFC1918 outside allowed lab CIDR stays refused
+            self.assertFalse(is_blockable_ip(self.tenant, "10.0.0.5")[0])
+            # Always-refused categories remain refused even if overlapping allowed lab CIDRs
+            self.assertFalse(is_blockable_ip(self.tenant, "127.0.0.1")[0])
+            self.assertFalse(is_blockable_ip(self.tenant, "169.254.1.5")[0])
+            self.assertFalse(is_blockable_ip(self.tenant, "224.0.0.1")[0])
+            self.assertFalse(is_blockable_ip(self.tenant, "240.0.0.1")[0])
+            self.assertFalse(is_blockable_ip(self.tenant, "192.168.56.2")[0])   # platform IP
+            self.assertFalse(is_blockable_ip(self.tenant, "192.168.56.10")[0])  # allowlisted IP
