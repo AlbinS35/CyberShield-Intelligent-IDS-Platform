@@ -421,5 +421,19 @@ STAGE2_MODE = _raw_stage2_mode if _raw_stage2_mode in {"off", "shadow", "active"
 _raw_stage2_policy = config("STAGE2_POLICY", default="policy1").strip().lower()
 STAGE2_POLICY = _raw_stage2_policy if _raw_stage2_policy in {"policy1", "policy2"} else "policy1"
 GEOIP_PATH = config("GEOIP_PATH", default="").strip()
+ASSET_RISK_CRITICALITY_WEIGHTS = {
+    "LOW": 0.5,
+    "MEDIUM": 1.0,
+    "HIGH": 1.5,
+    "CRITICAL": 2.0,
+}
+ASSET_RISK_SEVERITY_WEIGHTS = {
+    "INFO": 0.5,
+    "LOW": 1.0,
+    "MEDIUM": 2.0,
+    "HIGH": 4.0,
+    "CRITICAL": 8.0,
+}
+ASSET_RISK_DECAY_HALF_LIFE_DAYS = float(config("ASSET_RISK_DECAY_HALF_LIFE_DAYS", default="7.0"))
 MERKLE_ANCHOR = config("MERKLE_ANCHOR", default="none").strip().lower()
 

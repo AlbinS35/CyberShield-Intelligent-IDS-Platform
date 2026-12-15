@@ -2284,3 +2284,141 @@ class FloodProtectionAndDedupTask2Test(TestCase):
         self.assertEqual(IPBlocklist.objects.filter(tenant=self.tenant, ip_address="198.51.100.77", is_active=True).count(), 1)
         ex = PlaybookExecution.objects.get(pk=eid1)
         self.assertEqual(ex.repeat_count, 2)
+
+
+class AssetRiskAnalyticsTask1Test(TestCase):
+    """Task 1: GET /api/analytics/asset-risk/ empty data, one asset, isolation, ordering, projection shape."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="Risk Org A", slug="risk-a")
+        self.tenant_b = Tenant.objects.create(name="Risk Org B", slug="risk-b")
+        self.analyst_a = User.objects.create_user(
+            email="risk_a@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="A",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_a,
+        )
+        self.investigator_a = User.objects.create_user(
+            email="risk_inv@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="Investigator",
+            role=User.Role.INVESTIGATOR,
+            tenant=self.tenant_a,
+        )
+
+        self.analyst_b = User.objects.create_user(
+            email="risk_b@test.local",
+            password="StrongPassword!123",
+            first_name="Risk",
+            last_name="B",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_b,
+        )
+
+    def test_empty_one_asset_isolation_ordering_and_projection_shape(self):
+        import json
+        from datetime import timedelta
+        from django.utils import timezone
+        from core.models import NetworkAsset
+
+        # Auth check
+        self.assertIn(self.client.get("/api/analytics/asset-risk/?days=30").status_code, (401, 403))
+        self.client.force_authenticate(user=self.investigator_a)
+        self.assertEqual(self.client.get("/api/analytics/asset-risk/?days=30").status_code, 200)
+
+        # 1. Empty data
+        self.client.force_authenticate(user=self.analyst_a)
+        r_empty = self.client.get("/api/analytics/asset-risk/?days=14")
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertEqual(r_empty.data["top_assets"], [])
+        self.assertEqual(len(r_empty.data["daily_series"]), 14)
+        self.assertEqual(len(r_empty.data["trend_projection_7d"]), 7)
+        self.assertTrue(all(p["projected_alerts"] == 0.0 for p in r_empty.data["trend_projection_7d"]))
+        self.assertEqual(r_empty.data["projection_label"], "trend-based projection")
+        self.assertNotIn("AI prediction", json.dumps(r_empty.data))
+
+        # 2. One asset + unresolved destination IP grouped as "unknown" + tenant isolation
+        asset_tally = NetworkAsset.objects.create(
+            tenant=self.tenant_a,
+            asset_name="Tally Server",
+            device_label="Tally Server",
+            ip_address="10.0.10.5",
+            criticality=NetworkAsset.Criticality.CRITICAL,
+            location_label="Accounts",
+        )
+        asset_b = NetworkAsset.objects.create(
+            tenant=self.tenant_b,
+            asset_name="Tenant B Vault",
+            device_label="Tenant B Vault",
+            ip_address="10.0.99.9",
+            criticality=NetworkAsset.Criticality.CRITICAL,
+        )
+        Alert.objects.create(
+            tenant=self.tenant_a,
+            title="BruteForce on Tally",
+            severity=Alert.Severity.CRITICAL,
+            source_ip="198.51.100.1",
+            destination_ip="10.0.10.5",
+        )
+        Alert.objects.create(
+            tenant=self.tenant_a,
+            title="Probe on Unregistered",
+            severity=Alert.Severity.LOW,
+            source_ip="198.51.100.2",
+            destination_ip="10.0.10.200",
+        )
+        Alert.objects.create(
+            tenant=self.tenant_b,
+            title="Tenant B Secret Alert",
+            severity=Alert.Severity.CRITICAL,
+            source_ip="198.51.100.3",
+            destination_ip="10.0.99.9",
+        )
+
+        r_one = self.client.get("/api/analytics/asset-risk/?days=30")
+        self.assertEqual(r_one.status_code, 200)
+        labels = [a["asset_label"] for a in r_one.data["top_assets"]]
+        self.assertEqual(labels, ["Tally Server", "unknown"])
+        self.assertNotIn("Tenant B Vault", labels)
+        self.assertEqual(r_one.data["top_assets"][0]["asset_id"], asset_tally.asset_id)
+        self.assertEqual(r_one.data["top_assets"][0]["risk_score"], 100.0)
+        self.assertEqual(r_one.data["top_assets"][0]["severity_totals"]["CRITICAL"], 1)
+        self.assertEqual(r_one.data["top_assets"][1]["unresolved_ips"], ["10.0.10.200"])
+        self.assertEqual(len(r_one.data["top_assets"][0]["daily_counts"]), 30)
+        self.assertEqual(len(r_one.data["top_assets"][0]["trend_projection_7d"]), 7)
+        self.assertTrue(
+            all(p["projected_alerts"] >= 0.0 and p["label"] == "trend-based projection"
+                for p in r_one.data["top_assets"][0]["trend_projection_7d"])
+        )
+
+        # 3. Ordering & top-10 cap across 12 assets (older/lower assets rank below recent/higher)
+        for idx in range(12):
+            ip_a = f"10.0.20.{idx + 1}"
+            NetworkAsset.objects.create(
+                tenant=self.tenant_a,
+                asset_name=f"Node-{idx:02d}",
+                device_label=f"Node-{idx:02d}",
+                ip_address=ip_a,
+                criticality=NetworkAsset.Criticality.LOW if idx < 6 else NetworkAsset.Criticality.HIGH,
+            )
+            al = Alert.objects.create(
+                tenant=self.tenant_a,
+                title=f"Alert-{idx}",
+                severity=Alert.Severity.LOW if idx < 6 else Alert.Severity.HIGH,
+                destination_ip=ip_a,
+            )
+            if idx < 6:
+                Alert.objects.filter(pk=al.pk).update(created_at=timezone.now() - timedelta(days=20))
+
+        r_top = self.client.get("/api/analytics/asset-risk/?days=30")
+        self.assertEqual(r_top.status_code, 200)
+        self.assertEqual(len(r_top.data["top_assets"]), 10)
+        scores = [a["risk_score"] for a in r_top.data["top_assets"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        _ = asset_b

@@ -145,6 +145,27 @@ class AlertSourceInfoView(APIView):
         )
 
 
+class AssetRiskAnalyticsView(APIView):
+    """GET /api/analytics/asset-risk/?days=30 — tenant-isolated victim asset risk & 7-day trend."""
+
+    permission_classes = [permissions.IsAuthenticated, IsAnalystOrAbove]
+
+    def get(self, request):
+        from .analytics import compute_asset_risk_analytics
+
+        raw_days = request.query_params.get("days", "30")
+        try:
+            days = int(raw_days)
+        except (TypeError, ValueError):
+            return Response(
+                {"detail": "Query parameter 'days' must be an integer."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        days = max(1, min(365, days))
+        payload = compute_asset_risk_analytics(request.user.tenant, days=days, top_n=10)
+        return Response(payload, status=status.HTTP_200_OK)
+
+
 class IncidentViewSet(viewsets.ModelViewSet):
     """CRUD for security incidents."""
     serializer_class = IncidentSerializer
