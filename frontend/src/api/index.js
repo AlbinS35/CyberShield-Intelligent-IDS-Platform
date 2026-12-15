@@ -68,6 +68,16 @@ export const forensicsAPI = {
   caseEvidence: (id)  => api.get(`/forensics/cases/${id}/evidence/`),
   caseComments: (id)  => api.get(`/forensics/cases/${id}/comments/`),
   addCaseComment: (id, d) => api.post(`/forensics/cases/${id}/comments/`, d),
+  eventMerkleProof: (eventId) => api.get(`/forensics/events/${eventId}/merkle-proof/`),
+  verifyMerkleProof: ({ leaf, proof, root, batch_id }) =>
+    api.get('/forensics/verify-proof/', {
+      params: {
+        leaf,
+        root,
+        proof: typeof proof === 'string' ? proof : JSON.stringify(proof),
+        ...(batch_id ? { batch_id } : {}),
+      },
+    }),
   // Evidence
   uploadEvidence: (formData) => api.post('/forensics/evidence/', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }

@@ -1,9 +1,133 @@
 import { useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Shield, Send, MessageSquare, FileJson, Activity } from 'lucide-react'
+import { ArrowLeft, Shield, Send, MessageSquare, FileJson, Activity, CheckCircle2, AlertCircle, Lock } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { forensicsAPI } from '../../api'
+
+function formatAnchorStatus(anchorStatus) {
+  if (anchorStatus === 'CONFIRMED') return 'Confirmed on Bitcoin'
+  if (anchorStatus === 'PENDING') return 'Timestamp pending'
+  if (anchorStatus === 'LOCAL') return 'Sealed locally'
+  if (anchorStatus === 'FAILED') return 'Anchoring failed (sealed locally)'
+  return anchorStatus || 'Sealed locally'
+}
+
+function shortenHex(hexStr) {
+  if (!hexStr || hexStr.length <= 20) return hexStr || '—'
+  return `${hexStr.slice(0, 12)}…${hexStr.slice(-8)}`
+}
+
+function EventIntegrityRow({ eventItem }) {
+  const [verifyState, setVerifyState] = useState({ status: 'idle', message: null })
+
+  const { data: proofData, isLoading, error } = useQuery({
+    queryKey: ['event-merkle-proof', eventItem.id],
+    queryFn: () => forensicsAPI.eventMerkleProof(eventItem.id).then(r => r.data),
+    enabled: !!eventItem.id,
+    retry: false,
+  })
+
+  const handleVerify = async () => {
+    setVerifyState({ status: 'verifying', message: null })
+    try {
+      const proofResp = await forensicsAPI.eventMerkleProof(eventItem.id)
+      const p = proofResp.data
+      const verifyResp = await forensicsAPI.verifyMerkleProof({
+        leaf: p.leaf,
+        proof: p.proof,
+        root: p.root,
+        batch_id: p.batch?.id,
+      })
+      const v = verifyResp.data
+      if (v?.verified === true && v?.tenant_batch_found !== false) {
+        setVerifyState({ status: 'verified', message: 'Unchanged since sealed' })
+      } else {
+        setVerifyState({ status: 'mismatch', message: 'Mismatch detected' })
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.detail || err?.message || 'Verification failed'
+      setVerifyState({ status: 'error', message: msg })
+    }
+  }
+
+  const isNotBatched = error?.response?.status === 404
+  const errorMsg = error?.response?.data?.detail || error?.message
+
+  return (
+    <div className="bg-navy-900/60 border border-navy-850 rounded p-3 space-y-2 text-[11px] font-mono">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-gray-300">
+          Event <span className="text-cyber-cyan">{eventItem.id.slice(0, 8)}…</span>
+          {eventItem.source_ip && (
+            <span className="text-gray-500"> · {eventItem.source_ip}{eventItem.destination_ip ? ` → ${eventItem.destination_ip}` : ''}</span>
+          )}
+        </div>
+        {proofData && (
+          <button
+            type="button"
+            onClick={handleVerify}
+            disabled={verifyState.status === 'verifying'}
+            className="px-2.5 py-1 rounded border border-cyber-cyan/40 bg-cyber-cyan/10 text-cyber-cyan hover:bg-cyber-cyan/20 disabled:opacity-50 text-[11px]"
+          >
+            {verifyState.status === 'verifying' ? 'Verifying...' : 'Verify'}
+          </button>
+        )}
+      </div>
+
+      {isLoading ? (
+        <div className="text-gray-500">Checking Merkle batch...</div>
+      ) : isNotBatched ? (
+        <div className="text-amber-400">Not yet sealed</div>
+      ) : error ? (
+        <div className="text-red-400 flex items-center gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{errorMsg || 'Failed to load Merkle proof'}</span>
+        </div>
+      ) : proofData ? (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-gray-400">
+          <div>
+            <span className="text-gray-500">Batch:</span>{' '}
+            <span className="text-gray-200">#{proofData.batch?.batch_seq ?? '—'}</span>
+          </div>
+          <div title={proofData.root}>
+            <span className="text-gray-500">Root:</span>{' '}
+            <span className="text-gray-200">{shortenHex(proofData.root)}</span>
+          </div>
+          <div>
+            <span className="text-gray-500">Leaves:</span>{' '}
+            <span className="text-gray-200">{proofData.batch?.leaf_count ?? '—'}</span>
+          </div>
+          <div>
+            <span className="text-gray-500">Anchor:</span>{' '}
+            <span className={proofData.anchor_status === 'CONFIRMED' ? 'text-cyber-green' : 'text-amber-300'}>
+              {formatAnchorStatus(proofData.anchor_status)}
+            </span>
+          </div>
+        </div>
+      ) : null}
+
+      {verifyState.status === 'verified' && (
+        <div className="flex items-center gap-1.5 text-cyber-green">
+          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+          <span>{verifyState.message}</span>
+        </div>
+      )}
+      {verifyState.status === 'mismatch' && (
+        <div className="flex items-center gap-1.5 text-red-400">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{verifyState.message}</span>
+        </div>
+      )}
+      {verifyState.status === 'error' && (
+        <div className="flex items-center gap-1.5 text-red-400">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span>{verifyState.message}</span>
+        </div>
+      )}
+    </div>
+  )
+}
 
 export default function CaseDetail() {
   const { caseId } = useParams()
@@ -44,6 +168,25 @@ export default function CaseDetail() {
   const timeline = bundle.timeline || []
   const containment = bundle.containment_logs || {}
 
+  const caseEventsMap = new Map()
+  if (bundle.network_event?.id) {
+    caseEventsMap.set(bundle.network_event.id, {
+      id: bundle.network_event.id,
+      source_ip: bundle.alert?.source_ip,
+      destination_ip: bundle.alert?.destination_ip,
+    })
+  }
+  for (const item of timeline) {
+    if (item?.kind === 'NETWORK_EVENT' && item.id && !caseEventsMap.has(item.id)) {
+      caseEventsMap.set(item.id, {
+        id: item.id,
+        source_ip: item.source_ip,
+        destination_ip: item.destination_ip,
+      })
+    }
+  }
+  const caseEvents = Array.from(caseEventsMap.values())
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -63,6 +206,21 @@ export default function CaseDetail() {
         <div className="text-[11px] font-mono text-gray-500 break-all">
           SHA-256: <span className="text-gray-300">{caseData.bundle_sha256 || '—'}</span>
         </div>
+      </div>
+
+      <div className="glass-card p-5 space-y-3">
+        <h3 className="text-xs font-bold uppercase text-gray-400 flex items-center gap-1.5">
+          <Lock className="w-4 h-4 text-cyber-cyan" /> Evidence integrity ({caseEvents.length} event{caseEvents.length === 1 ? '' : 's'})
+        </h3>
+        {caseEvents.length === 0 ? (
+          <div className="text-xs font-mono text-amber-400">Not yet sealed</div>
+        ) : (
+          <div className="space-y-2">
+            {caseEvents.map(ev => (
+              <EventIntegrityRow key={ev.id} eventItem={ev} />
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
