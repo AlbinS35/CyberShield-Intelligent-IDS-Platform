@@ -1952,3 +1952,214 @@ class ReplayHarnessTask5Test(TestCase):
 
             md_content = Path(res["md_path"]).read_text(encoding="utf-8")
             self.assertIn("Informational, Slice Only", md_content)
+
+
+class IPEnrichmentTask4Test(TestCase):
+    """Task 4: Public/private routing, GeoIP fallback, RDAP cache, owner RBAC, isolation, snapshot, CSV import."""
+
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.tenant_a = Tenant.objects.create(name="Enrich Org A", slug="enrich-a")
+        self.tenant_b = Tenant.objects.create(name="Enrich Org B", slug="enrich-b")
+        self.analyst = User.objects.create_user(
+            email="enrich_analyst@test.local",
+            password="StrongPassword!123",
+            first_name="E",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_a,
+        )
+        self.investigator = User.objects.create_user(
+            email="enrich_inv@test.local",
+            password="StrongPassword!123",
+            first_name="E",
+            last_name="Investigator",
+            role=User.Role.INVESTIGATOR,
+            tenant=self.tenant_a,
+        )
+        self.org_mgr = User.objects.create_user(
+            email="enrich_mgr@test.local",
+            password="StrongPassword!123",
+            first_name="E",
+            last_name="Manager",
+            role=User.Role.ORG_MANAGER,
+            tenant=self.tenant_a,
+        )
+        self.sys_admin = User.objects.create_user(
+            email="enrich_adm@test.local",
+            password="StrongPassword!123",
+            first_name="E",
+            last_name="Admin",
+            role=User.Role.SYS_ADMIN,
+            tenant=self.tenant_a,
+        )
+        self.analyst_b = User.objects.create_user(
+            email="enrich_b@test.local",
+            password="StrongPassword!123",
+            first_name="B",
+            last_name="Analyst",
+            role=User.Role.ANALYST,
+            tenant=self.tenant_b,
+        )
+
+    def test_private_loopback_reserved_never_sent_externally_and_missing_geoip_graceful(self):
+        from unittest.mock import patch
+        from django.test import override_settings
+        from detection.enrichment import APPROX_NOTE, enrich_ip
+
+        non_public = ("10.0.0.5", "192.168.1.25", "172.16.0.10", "127.0.0.1", "169.254.1.1", "224.0.0.1", "240.0.0.1", "::1", "fe80::1", "fc00::1", "::ffff:192.168.1.9")
+        with override_settings(GEOIP_PATH="/nonexistent/geoip/dir"):
+            with patch("detection.enrichment.requests.get", side_effect=AssertionError("must not call external network")) as mock_get:
+                for ip in non_public:
+                    out = enrich_ip(self.tenant_a, ip, user_role="ANALYST")
+                    self.assertEqual(out["rdap_status"], "skipped_internal")
+                    self.assertEqual(out["geoip_status"], "skipped_internal")
+                    self.assertEqual(out["note"], APPROX_NOTE)
+                mock_get.assert_not_called()
+
+            # Public IP with missing GeoIP files degrades gracefully
+            with patch("detection.enrichment.requests.get", side_effect=TimeoutError("rdap down")):
+                pub_out = enrich_ip(self.tenant_a, "8.8.8.8", user_role="ANALYST")
+            self.assertEqual(pub_out["scope"], "external_public")
+            self.assertEqual(pub_out["geoip_status"], "unavailable")
+            self.assertEqual(pub_out["rdap_status"], "unavailable")
+            self.assertEqual(pub_out["note"], APPROX_NOTE)
+
+    def test_rdap_parsing_7day_cache_and_snapshot_in_bundle(self):
+        from datetime import timedelta
+        from unittest.mock import MagicMock, patch
+        from django.utils import timezone
+        from detection.enrichment import APPROX_NOTE, enrich_ip
+        from detection.models import IPEnrichmentCache
+        from forensics.services import compute_bundle_sha256, escalate_alert
+
+        mock_resp = MagicMock()
+        mock_resp.raise_for_status.return_value = None
+        mock_resp.json.return_value = {
+            "name": "EXAMPLE-NET",
+            "country": "US",
+            "entities": [
+                {
+                    "roles": ["registrant"],
+                    "entities": [
+                        {
+                            "roles": ["abuse"],
+                            "vcardArray": ["vcard", [["email", {}, "text", "abuse@example.net"]]],
+                        }
+                    ],
+                }
+            ],
+        }
+
+        with patch("detection.enrichment.requests.get", return_value=mock_resp) as m_get:
+            r1 = enrich_ip(self.tenant_a, "93.184.216.34", user_role="ANALYST")
+            self.assertEqual(m_get.call_count, 1)
+            self.assertEqual(m_get.call_args.kwargs["timeout"], 3.0)
+            self.assertEqual(r1["abuse_contact"], "abuse@example.net")
+            self.assertEqual(r1["organization"], "EXAMPLE-NET")
+            self.assertFalse(r1["rdap_cached"])
+            self.assertEqual(r1["note"], APPROX_NOTE)
+
+            # Second lookup within 7 days uses DB cache (0 HTTP calls)
+            r2 = enrich_ip(self.tenant_a, "93.184.216.34", user_role="ANALYST")
+            self.assertEqual(m_get.call_count, 1)
+            self.assertTrue(r2["rdap_cached"])
+            self.assertEqual(r2["abuse_contact"], "abuse@example.net")
+
+            # Escalated ForensicCase stores snapshot + timestamp covered by bundle_sha256
+            alert = Alert.objects.create(
+                tenant=self.tenant_a,
+                title="Public Attack",
+                severity=Alert.Severity.HIGH,
+                attack_type=Alert.AttackType.DOS_DDOS,
+                source_ip="93.184.216.34",
+                ml_confidence=0.91,
+            )
+            case = escalate_alert(alert, self.analyst)
+            snap = case.evidence_bundle.get("source_ip_enrichment")
+            self.assertIsNotNone(snap)
+            self.assertIn("snapshot_at", snap)
+            self.assertEqual(snap["abuse_contact"], "abuse@example.net")
+            self.assertEqual(case.bundle_sha256, compute_bundle_sha256(case.evidence_bundle))
+
+            tampered = dict(case.evidence_bundle)
+            tampered["source_ip_enrichment"] = {**snap, "abuse_contact": "tampered@evil.org"}
+            self.assertNotEqual(case.bundle_sha256, compute_bundle_sha256(tampered))
+
+            # Expired cache (> 7 days) re-fetches
+            IPEnrichmentCache.objects.filter(ip_address="93.184.216.34").update(
+                expires_at=timezone.now() - timedelta(minutes=1)
+            )
+            enrich_ip(self.tenant_a, "93.184.216.34", user_role="ANALYST")
+            self.assertEqual(m_get.call_count, 2)
+
+    def test_internal_asset_rbac_tenant_isolation_and_csv_import(self):
+        import tempfile
+        from io import StringIO
+        from pathlib import Path
+        from django.core.management import call_command
+        from core.models import NetworkAsset
+
+        csv_body = (
+            "ip,mac,hostname,device_label,owner_name,location_label,criticality,last_seen\n"
+            "192.168.10.42,AA:BB:CC:DD:EE:01,tally-pc-01,Tally Finance PC,Ramesh Kumar,Accounts Room 2,HIGH,2026-12-15T09:00:00Z\n"
+            "bad-ip,AA:BB:CC:DD:EE:02,bad-host,Bad Device,Nobody,Lab,LOW,2026-12-15T09:00:00Z\n"
+            "192.168.10.43,not-a-mac,bad-mac,Bad MAC,Nobody,Lab,LOW,2026-12-15T09:00:00Z\n"
+        )
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as tf:
+            tf.write(csv_body)
+            csv_path = Path(tf.name)
+        self.addCleanup(lambda: csv_path.unlink(missing_ok=True))
+
+        # Dry-run validates without writing
+        dry_out, dry_err = StringIO(), StringIO()
+        call_command(
+            "import_assets", "--csv", str(csv_path), "--tenant", self.tenant_a.slug,
+            "--source", "DHCP", "--dry-run", stdout=dry_out, stderr=dry_err,
+        )
+        self.assertIn("DRY-RUN", dry_out.getvalue())
+        self.assertIn("created=1", dry_out.getvalue())
+        self.assertIn("errors=2", dry_out.getvalue())
+        self.assertEqual(NetworkAsset.objects.filter(tenant=self.tenant_a).count(), 0)
+
+        # Real import persists valid row and skips invalid rows
+        real_out = StringIO()
+        call_command(
+            "import_assets", "--csv", str(csv_path), "--tenant", self.tenant_a.slug,
+            "--source", "DHCP", stdout=real_out, stderr=StringIO(),
+        )
+        self.assertIn("created=1", real_out.getvalue())
+        asset = NetworkAsset.objects.get(tenant=self.tenant_a, ip_address="192.168.10.42")
+        self.assertEqual(asset.mac, "aa:bb:cc:dd:ee:01")
+        self.assertEqual(asset.owner_name, "Ramesh Kumar")
+
+        alert_priv = Alert.objects.create(
+            tenant=self.tenant_a,
+            title="Internal PortScan",
+            severity=Alert.Severity.MEDIUM,
+            attack_type=Alert.AttackType.PORTSCAN,
+            source_ip="192.168.10.42",
+        )
+
+        # ANALYST sees device & location, NEVER owner_name
+        self.client.force_authenticate(user=self.analyst)
+        r_ana = self.client.get(f"/api/alerts/{alert_priv.id}/source-info/")
+        self.assertEqual(r_ana.status_code, 200)
+        self.assertTrue(r_ana.data["asset_found"])
+        self.assertEqual(r_ana.data["asset"]["device_label"], "Tally Finance PC")
+        self.assertEqual(r_ana.data["asset"]["location_label"], "Accounts Room 2")
+        self.assertNotIn("owner_name", r_ana.data["asset"])
+
+        # INVESTIGATOR, ORG_MANAGER, SYS_ADMIN see owner_name
+        for priv_user in (self.investigator, self.org_mgr, self.sys_admin):
+            self.client.force_authenticate(user=priv_user)
+            r_priv = self.client.get(f"/api/alerts/{alert_priv.id}/source-info/")
+            self.assertEqual(r_priv.status_code, 200)
+            self.assertEqual(r_priv.data["asset"]["owner_name"], "Ramesh Kumar")
+
+        # Tenant isolation: tenant B analyst gets 404
+        self.client.force_authenticate(user=self.analyst_b)
+        r_cross = self.client.get(f"/api/alerts/{alert_priv.id}/source-info/")
+        self.assertEqual(r_cross.status_code, 404)
