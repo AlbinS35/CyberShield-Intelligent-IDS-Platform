@@ -7,10 +7,11 @@ import {
   TrendingUp, Clock, Eye, ChevronRight
 } from 'lucide-react'
 import {
-  AreaChart, Area, PieChart, Pie, Cell,
+  AreaChart, Area, LineChart, Line, PieChart, Pie, Cell,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
 } from 'recharts'
 import { alertsAPI, mlAPI, networkEventsAPI } from '../../api'
+import axios from '../../api/axios'
 import { useSocket } from '../../context/SocketContext'
 import { format } from 'date-fns'
 import toast from 'react-hot-toast'
@@ -149,6 +150,27 @@ export default function AnalystDashboard() {
     queryFn: () => mlAPI.stats().then(r => r.data),
     refetchInterval: 10_000,
   })
+
+  // Fetch Asset Risk Analytics (30d daily counts + 7-day trend-based projection)
+  const { data: riskAnalytics, isLoading: riskLoading } = useQuery({
+    queryKey: ['asset-risk-analytics', 30],
+    queryFn: () => axios.get('/analytics/asset-risk/?days=30').then(r => r.data),
+    refetchInterval: 30_000,
+  })
+
+  const riskChartData = [
+    ...(riskAnalytics?.daily_series || []).map(d => ({
+      date: d.date.slice(5),
+      actual: d.total,
+      projected: null,
+    })),
+    ...(riskAnalytics?.trend_projection_7d || []).map(p => ({
+      date: p.date.slice(5),
+      actual: null,
+      projected: p.projected_alerts,
+    })),
+  ]
+  const topRiskAssets = riskAnalytics?.top_assets || []
 
   // Subscribe to live WebSocket alerts
   useEffect(() => {
@@ -299,6 +321,96 @@ export default function AnalystDashboard() {
               </div>
             ))}
           </div>
+        </div>
+      </div>
+
+      {/* Asset Risk Analytics & 7-Day Trend-Based Projection */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        <div className="glass-card p-5">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h2 className="text-sm font-semibold text-gray-200 flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-cyber-cyan" />
+                30-Day Alert Volume & 7-Day Trend-Based Projection
+              </h2>
+              <p className="text-[10px] text-gray-500 mt-0.5">
+                Historical daily alerts (solid) + {riskAnalytics?.projection_label || 'trend-based projection'} (dashed)
+              </p>
+            </div>
+          </div>
+          {riskLoading ? (
+            <div className="h-48 bg-navy-800/40 rounded animate-pulse" />
+          ) : riskChartData.every(d => !d.actual && !d.projected) ? (
+            <div className="h-48 flex items-center justify-center text-gray-600 text-xs font-mono">
+              No victim-asset alert history in the last 30 days.
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height={195}>
+              <LineChart data={riskChartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" />
+                <XAxis dataKey="date" tick={{ fill: '#6b7280', fontSize: 10 }} axisLine={false} />
+                <YAxis tick={{ fill: '#6b7280', fontSize: 10 }} axisLine={false} tickLine={false} />
+                <Tooltip
+                  contentStyle={{ background: '#111827', border: '1px solid rgba(0,245,255,0.2)', borderRadius: 8, fontSize: 12 }}
+                  labelStyle={{ color: '#9ca3af' }}
+                />
+                <Line type="monotone" dataKey="actual" stroke="#00F5FF" strokeWidth={2} dot={false} name="Daily Alerts" connectNulls={false} />
+                <Line type="monotone" dataKey="projected" stroke="#FFB800" strokeWidth={2} strokeDasharray="5 4" dot={false} name="Trend-Based Projection" connectNulls={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        <div className="glass-card p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-gray-200">Top 10 High-Risk Victim Assets (30d)</h2>
+            <span className="text-[10px] text-gray-500 font-mono">Normalised 0–100</span>
+          </div>
+          {riskLoading ? (
+            <div className="space-y-2">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="h-7 bg-navy-800/50 rounded animate-pulse" />
+              ))}
+            </div>
+          ) : topRiskAssets.length === 0 ? (
+            <div className="h-44 flex items-center justify-center text-gray-600 text-xs font-mono">
+              No high-risk victim assets recorded yet.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="text-[10px] uppercase text-gray-500 border-b border-navy-800">
+                  <tr>
+                    <th className="py-1.5 pr-2">Asset</th>
+                    <th className="py-1.5 px-2">Victim IP</th>
+                    <th className="py-1.5 px-2">Criticality</th>
+                    <th className="py-1.5 px-2 text-right">Alerts</th>
+                    <th className="py-1.5 pl-2 text-right">Risk</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-navy-800/60 font-mono">
+                  {topRiskAssets.map(asset => (
+                    <tr key={asset.asset_key} className="hover:bg-navy-800/30">
+                      <td className="py-1.5 pr-2 font-sans text-gray-200 truncate max-w-[140px]">{asset.asset_label}</td>
+                      <td className="py-1.5 px-2 text-gray-400">{asset.destination_ip}</td>
+                      <td className="py-1.5 px-2">
+                        <span className={clsx('px-1.5 py-0.5 rounded text-[10px]', {
+                          'bg-red-500/15 text-red-400': asset.criticality === 'CRITICAL',
+                          'bg-orange-500/15 text-orange-400': asset.criticality === 'HIGH',
+                          'bg-amber-500/15 text-amber-400': asset.criticality === 'MEDIUM',
+                          'bg-blue-500/15 text-blue-400': asset.criticality === 'LOW',
+                        })}>
+                          {asset.criticality}
+                        </span>
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-gray-300">{asset.total_alerts}</td>
+                      <td className="py-1.5 pl-2 text-right text-cyber-cyan font-bold">{asset.risk_score.toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
 
