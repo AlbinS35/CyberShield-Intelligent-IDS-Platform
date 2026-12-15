@@ -52,6 +52,14 @@ export default function AlertDetail() {
     retryDelay: 3000
   })
 
+  // Query lazy Source IP Context (GeoIP/RDAP for public, NetworkAsset for private)
+  const { data: sourceInfo, isLoading: sourceInfoLoading } = useQuery({
+    queryKey: ['alert-source-info', id],
+    queryFn: () => axios.get(`/alerts/${id}/source-info/`).then(r => r.data),
+    enabled: !!id,
+    retry: 1,
+  })
+
   // Query Playbooks (for trigger menu)
   const { data: playbooks } = useQuery({
     queryKey: ['playbooks-list-alert'],
@@ -211,6 +219,45 @@ export default function AlertDetail() {
                 <div className={clsx('text-gray-200 mt-0.5', item.cls)}>{item.value}</div>
               </div>
             ))}
+          </div>
+
+          {/* Source IP Context Panel */}
+          <div className="bg-navy-950/70 border border-navy-850 p-4 rounded-xl space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-bold text-gray-200 flex items-center gap-1.5">
+                <Shield className="w-4 h-4 text-cyber-cyan" />
+                Source IP Context ({sourceInfo?.scope || 'resolving'})
+              </h4>
+              {sourceInfo?.note && (
+                <span className="text-[10px] text-gray-500 italic">{sourceInfo.note}</span>
+              )}
+            </div>
+            {sourceInfoLoading ? (
+              <div className="text-[11px] text-gray-500 font-mono animate-pulse">Loading source IP context...</div>
+            ) : !sourceInfo ? (
+              <div className="text-[11px] text-gray-500 font-mono">Source IP context unavailable.</div>
+            ) : sourceInfo.scope === 'external_public' ? (
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-[11px] font-mono">
+                <div><span className="text-gray-500">Country:</span> <span className="text-gray-200">{sourceInfo.country || 'unavailable'}</span></div>
+                <div><span className="text-gray-500">City:</span> <span className="text-gray-200">{sourceInfo.city || 'unavailable'}</span></div>
+                <div><span className="text-gray-500">ASN:</span> <span className="text-gray-200">{sourceInfo.asn ? `AS${sourceInfo.asn}` : 'unavailable'}</span></div>
+                <div className="col-span-2"><span className="text-gray-500">Organization:</span> <span className="text-gray-200">{sourceInfo.organization || 'unavailable'}</span></div>
+                <div><span className="text-gray-500">Abuse Contact:</span> <span className="text-cyber-cyan">{sourceInfo.abuse_contact || 'unavailable'}</span></div>
+              </div>
+            ) : sourceInfo.asset ? (
+              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-[11px] font-mono">
+                <div><span className="text-gray-500">Device:</span> <span className="text-gray-200">{sourceInfo.asset.device_label}</span></div>
+                <div><span className="text-gray-500">Location:</span> <span className="text-gray-200">{sourceInfo.asset.location_label || '—'}</span></div>
+                <div><span className="text-gray-500">Criticality:</span> <span className="text-orange-400">{sourceInfo.asset.criticality}</span></div>
+                <div><span className="text-gray-500">MAC:</span> <span className="text-gray-200">{sourceInfo.asset.mac || '—'}</span></div>
+                <div><span className="text-gray-500">Hostname:</span> <span className="text-gray-200">{sourceInfo.asset.hostname || '—'}</span></div>
+                {'owner_name' in sourceInfo.asset && (
+                  <div><span className="text-gray-500">Owner:</span> <span className="text-gray-200">{sourceInfo.asset.owner_name || '—'}</span></div>
+                )}
+              </div>
+            ) : (
+              <div className="text-[11px] text-gray-500 font-mono">No internal asset record registered for {sourceInfo.ip || 'this IP'}.</div>
+            )}
           </div>
 
           {/* Direct Playbook Containment Launcher */}

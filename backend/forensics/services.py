@@ -61,6 +61,7 @@ def build_evidence_bundle(
     alert,
     window_hours: int = 24,
     max_timeline_items: int = 100,
+    snapshot_at=None,
 ) -> Dict[str, Any]:
     """
     Assemble the forensic evidence bundle for an Alert without mock fallbacks:
@@ -68,8 +69,10 @@ def build_evidence_bundle(
       - suricata_eve_json (raw NetworkEvent.raw_data if present)
       - shap_attributions (real ensure_shap_explanation output or [])
       - containment_logs (IPBlocklist + PlaybookExecution for source_ip)
+      - source_ip_enrichment snapshot with timestamp (covered by bundle hash)
       - timeline (chronological related Alerts & NetworkEvents in bounded +/- window)
     """
+    from detection.enrichment import enrich_ip
     from detection.models import Alert, IPBlocklist, MLInferenceLog, PlaybookExecution
     from detection.tasks import ensure_shap_explanation
     from ingestion.models import NetworkEvent
@@ -187,6 +190,23 @@ def build_evidence_bundle(
         timeline_items.sort(key=lambda item: (item["timestamp"] or "", item["kind"], item["id"]))
         timeline_items = timeline_items[:max_timeline_items]
 
+    source_ip_enrichment = None
+    if src_ip:
+        enrichment_data = enrich_ip(alert.tenant, src_ip, user_role="INVESTIGATOR", allow_rdap=True)
+        snap_ts = (
+            _iso(snapshot_at)
+            if snapshot_at is not None
+            else (
+                enrichment_data.get("fetched_at")
+                or (enrichment_data.get("asset") or {}).get("last_seen")
+                or _iso((net_ev.event_timestamp if net_ev is not None else None) or alert.created_at)
+            )
+        )
+        source_ip_enrichment = {
+            **enrichment_data,
+            "snapshot_at": snap_ts,
+        }
+
     return {
         "schema_version": 1,
         "alert": {
@@ -221,6 +241,7 @@ def build_evidence_bundle(
             "ip_blocks": ip_blocks_data,
             "playbook_executions": execs_data,
         },
+        "source_ip_enrichment": source_ip_enrichment,
         "timeline": timeline_items,
     }
 
@@ -278,7 +299,7 @@ def escalate_alert(alert, user, assigned_to=None) -> ForensicCase:
         if existing is not None:
             return existing
 
-        bundle = build_evidence_bundle(locked_alert)
+        bundle = build_evidence_bundle(locked_alert, snapshot_at=timezone.now())
         bundle_sha = compute_bundle_sha256(bundle)
         src_ip = locked_alert.source_ip or (locked_alert.network_event.source_ip if locked_alert.network_event else None)
         systems = [ip for ip in (src_ip, locked_alert.destination_ip) if ip]

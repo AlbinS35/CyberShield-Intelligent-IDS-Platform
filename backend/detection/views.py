@@ -3,9 +3,11 @@ Detection Views
 Alert management, incident tracking, playbook execution, and ML stats.
 """
 
+from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, generics, permissions, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 from django_filters.rest_framework import DjangoFilterBackend
 
 from .models import Alert, Incident, Playbook, PlaybookExecution, IPBlocklist, ComplianceReport
@@ -120,6 +122,27 @@ class AlertViewSet(viewsets.ModelViewSet):
         }
         serializer = SHAPExplanationSerializer(data)
         return Response(serializer.data)
+
+
+class AlertSourceInfoView(APIView):
+    """GET /api/alerts/<id>/source-info/ — privacy-safe enrichment for alert source IP."""
+
+    permission_classes = [permissions.IsAuthenticated, IsAnalystOrAbove]
+
+    def get(self, request, pk):
+        from .enrichment import enrich_ip
+
+        alert = get_object_or_404(Alert, id=pk, tenant=request.user.tenant)
+        enrichment = enrich_ip(
+            alert.tenant,
+            alert.source_ip,
+            user_role=getattr(request.user, "role", None),
+            allow_rdap=True,
+        )
+        return Response(
+            {"alert_id": str(alert.id), **enrichment},
+            status=status.HTTP_200_OK,
+        )
 
 
 class IncidentViewSet(viewsets.ModelViewSet):

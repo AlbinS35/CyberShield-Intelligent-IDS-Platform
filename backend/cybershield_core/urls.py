@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from authentication.permissions import IsSuperAdmin
+from detection.views import AlertSourceInfoView
 from forensics.views import AlertEscalateToCaseView
 
 from core.urls import (
@@ -124,6 +125,7 @@ urlpatterns = [
 
     # ─── AI/ML Detection & Incident Management ──────────────────────────────
     path("api/alerts/<uuid:pk>/escalate/", AlertEscalateToCaseView.as_view(), name="alert-escalate-case"),
+    path("api/alerts/<uuid:pk>/source-info/", AlertSourceInfoView.as_view(), name="alert-source-info"),
     path("api/detection/", include("detection.urls")),
     path("api/agent/", include("detection.agent_urls")),
 

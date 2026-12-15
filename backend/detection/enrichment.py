@@ -253,6 +253,7 @@ def enrich_public_ip(ip_str: str, allow_rdap: bool = True) -> Dict[str, Any]:
         "organization": geo["organization"] or rdap.get("rdap_organization"),
         "abuse_contact": rdap.get("abuse_contact"),
         "rdap_cached": rdap.get("cached", False),
+        "fetched_at": rdap.get("fetched_at"),
         "note": APPROX_NOTE,
     }
 
