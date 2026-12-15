@@ -397,3 +397,25 @@ class BlockCommand(models.Model):
     def __str__(self):
         return f"[{self.status}] {self.ip} (expires {self.expires_at})"
 
+
+class IPEnrichmentCache(models.Model):
+    """7-day cache for public-IP RDAP / GeoIP enrichment (never queried for private/reserved IPs)."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    ip_address = models.GenericIPAddressField(unique=True, db_index=True)
+    country = models.CharField(max_length=120, null=True, blank=True)
+    city = models.CharField(max_length=120, null=True, blank=True)
+    asn = models.BigIntegerField(null=True, blank=True)
+    organization = models.CharField(max_length=255, null=True, blank=True)
+    abuse_contact = models.CharField(max_length=255, null=True, blank=True)
+    rdap_status = models.CharField(max_length=32, default="unavailable")
+    fetched_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "tbl_ip_enrichment_cache"
+        ordering = ["-fetched_at"]
+
+    def __str__(self):
+        return f"{self.ip_address} ({self.rdap_status})"
+

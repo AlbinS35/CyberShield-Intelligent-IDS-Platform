@@ -416,5 +416,6 @@ _raw_stage2_mode = config("STAGE2_MODE", default="off").strip().lower()
 STAGE2_MODE = _raw_stage2_mode if _raw_stage2_mode in {"off", "shadow", "active"} else "off"
 _raw_stage2_policy = config("STAGE2_POLICY", default="policy1").strip().lower()
 STAGE2_POLICY = _raw_stage2_policy if _raw_stage2_policy in {"policy1", "policy2"} else "policy1"
+GEOIP_PATH = config("GEOIP_PATH", default="").strip()
 MERKLE_ANCHOR = config("MERKLE_ANCHOR", default="none").strip().lower()
 
