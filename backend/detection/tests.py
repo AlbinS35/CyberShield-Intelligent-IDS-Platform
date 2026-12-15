@@ -2422,3 +2422,143 @@ class AssetRiskAnalyticsTask1Test(TestCase):
         scores = [a["risk_score"] for a in r_top.data["top_assets"]]
         self.assertEqual(scores, sorted(scores, reverse=True))
         _ = asset_b
+
+
+class GeoIPProviderNeutralTask1Test(TestCase):
+    """Task 1: maxminddb auto-detection, DB-IP/GeoLite2 attribution, geoip_status & geoip_update."""
+
+    def test_autodetect_by_metadata_shared_layout_attribution_and_private_skip(self):
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from django.test import override_settings
+        from detection.enrichment import enrich_ip, inspect_geoip_directory
+
+        tenant = Tenant.objects.create(name="Geo Org", slug="geo-org")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "aa_old_city.mmdb").write_bytes(b"stub")
+            (root / "arbitrary_one.mmdb").write_bytes(b"stub")
+            (root / "second_db.mmdb").write_bytes(b"stub")
+
+            def fake_open(path_str):
+                name = Path(path_str).name
+                reader = MagicMock()
+                reader.__enter__ = MagicMock(return_value=reader)
+                reader.__exit__ = MagicMock(return_value=False)
+                if name == "aa_old_city.mmdb":
+                    reader.metadata.return_value = SimpleNamespace(
+                        database_type="GeoLite2-City",
+                        build_epoch=1600000000,
+                    )
+                    reader.get.return_value = {
+                        "country": {"names": {"en": "OldCountry"}, "iso_code": "OC"},
+                        "city": {"names": {"en": "OldCity"}},
+                    }
+                elif name == "arbitrary_one.mmdb":
+                    reader.metadata.return_value = SimpleNamespace(
+                        database_type="DBIP-City-Lite",
+                        build_epoch=1700000000,
+                    )
+                    reader.get.return_value = {
+                        "country": {"names": {"en": "India"}, "iso_code": "IN"},
+                        "city": {"names": {"en": "Kochi"}},
+                    }
+                else:
+                    reader.metadata.return_value = SimpleNamespace(
+                        database_type="GeoLite2-ASN",
+                        build_epoch=1700000000,
+                    )
+                    reader.get.return_value = {
+                        "autonomous_system_number": 9829,
+                        "autonomous_system_organization": "BSNL Internet",
+                    }
+                return reader
+
+            with override_settings(GEOIP_PATH=tmpdir):
+                with patch("maxminddb.open_database", side_effect=fake_open) as m_open, \
+                     patch("detection.enrichment.requests.get") as m_get:
+                    m_get.return_value = MagicMock(status_code=200, json=lambda: {"entities": []})
+
+                    inspected = inspect_geoip_directory()
+                    self.assertEqual(len(inspected), 3)
+                    types = {item["database_type"] for item in inspected}
+                    self.assertEqual(types, {"GeoLite2-City", "DBIP-City-Lite", "GeoLite2-ASN"})
+
+                    res = enrich_ip(tenant, "8.8.8.8", user_role="ANALYST")
+                    self.assertEqual(res["country"], "India")
+                    self.assertEqual(res["city"], "Kochi")
+                    self.assertEqual(res["asn"], 9829)
+                    self.assertEqual(res["organization"], "BSNL Internet")
+                    self.assertEqual(res["provider"], "DB-IP + GeoLite2")
+                    self.assertIn("https://db-ip.com", res["attribution"])
+                    self.assertIn("https://www.maxmind.com", res["attribution"])
+
+                    # Private IP never hits maxminddb or RDAP
+                    open_before = m_open.call_count
+                    get_before = m_get.call_count
+                    priv = enrich_ip(tenant, "10.20.30.40", user_role="ANALYST")
+                    self.assertEqual(priv["scope"], "private")
+                    self.assertEqual(m_open.call_count, open_before)
+                    self.assertEqual(m_get.call_count, get_before)
+
+    def test_geoip_status_warns_over_60_days_and_geoip_update_fallback_atomic(self):
+        import gzip
+        import tempfile
+        import time
+        from io import StringIO
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+        from django.test import override_settings
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "old_city.mmdb").write_bytes(b"old-data")
+            old_epoch = int(time.time()) - (75 * 86400)
+
+            def fake_open_status(_path):
+                r = MagicMock()
+                r.__enter__ = MagicMock(return_value=r)
+                r.__exit__ = MagicMock(return_value=False)
+                r.metadata.return_value = SimpleNamespace(
+                    database_type="DBIP-City-Lite",
+                    build_epoch=old_epoch,
+                )
+                return r
+
+            with override_settings(GEOIP_PATH=tmpdir):
+                out, err = StringIO(), StringIO()
+                with patch("maxminddb.open_database", side_effect=fake_open_status):
+                    call_command("geoip_status", stdout=out, stderr=err)
+                self.assertIn("old_city.mmdb", out.getvalue())
+                self.assertIn("[WARN]", err.getvalue())
+
+                # Mock download: current month -> 404, previous month -> 200 valid gzip
+                payload = gzip.compress(b"valid-mmdb-binary-content")
+                resp_404 = MagicMock(status_code=404)
+                resp_200 = MagicMock(status_code=200)
+                resp_200.iter_content.return_value = [payload]
+
+                def fake_open_verify(_path):
+                    r = MagicMock()
+                    r.__enter__ = MagicMock(return_value=r)
+                    r.__exit__ = MagicMock(return_value=False)
+                    r.metadata.return_value = SimpleNamespace(
+                        database_type="DBIP-City-Lite",
+                        build_epoch=int(time.time()),
+                    )
+                    return r
+
+                upd_out = StringIO()
+                with patch("detection.management.commands.geoip_update.requests.get", side_effect=[resp_404, resp_200]) as m_get, \
+                     patch("maxminddb.open_database", side_effect=fake_open_verify):
+                    call_command("geoip_update", stdout=upd_out)
+
+                self.assertEqual(m_get.call_count, 2)
+                dest = root / "dbip-city-lite.mmdb"
+                self.assertTrue(dest.exists())
+                self.assertEqual(dest.read_bytes(), b"valid-mmdb-binary-content")
+                self.assertIn("dbip-city-lite.mmdb", upd_out.getvalue())

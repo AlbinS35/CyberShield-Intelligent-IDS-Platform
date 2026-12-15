@@ -42,6 +42,8 @@ local_settings.py
 *.json.gz
 *.dump
 *.pkl.bak
+*.mmdb
+*.mmdb.gz
 
 # ─── Node / React / Vite ──────────────────────────────────────────────────────
 frontend/node_modules/

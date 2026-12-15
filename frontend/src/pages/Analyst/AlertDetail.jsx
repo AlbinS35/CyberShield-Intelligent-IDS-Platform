@@ -237,12 +237,17 @@ export default function AlertDetail() {
             ) : !sourceInfo ? (
               <div className="text-[11px] text-gray-500 font-mono">Source IP context unavailable.</div>
             ) : sourceInfo.scope === 'external_public' ? (
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-[11px] font-mono">
-                <div><span className="text-gray-500">Country:</span> <span className="text-gray-200">{sourceInfo.country || 'unavailable'}</span></div>
-                <div><span className="text-gray-500">City:</span> <span className="text-gray-200">{sourceInfo.city || 'unavailable'}</span></div>
-                <div><span className="text-gray-500">ASN:</span> <span className="text-gray-200">{sourceInfo.asn ? `AS${sourceInfo.asn}` : 'unavailable'}</span></div>
-                <div className="col-span-2"><span className="text-gray-500">Organization:</span> <span className="text-gray-200">{sourceInfo.organization || 'unavailable'}</span></div>
-                <div><span className="text-gray-500">Abuse Contact:</span> <span className="text-cyber-cyan">{sourceInfo.abuse_contact || 'unavailable'}</span></div>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-[11px] font-mono">
+                  <div><span className="text-gray-500">Country:</span> <span className="text-gray-200">{sourceInfo.country || 'unavailable'}</span></div>
+                  <div><span className="text-gray-500">City:</span> <span className="text-gray-200">{sourceInfo.city || 'unavailable'}</span></div>
+                  <div><span className="text-gray-500">ASN:</span> <span className="text-gray-200">{sourceInfo.asn ? `AS${sourceInfo.asn}` : 'unavailable'}</span></div>
+                  <div className="col-span-2"><span className="text-gray-500">Organization:</span> <span className="text-gray-200">{sourceInfo.organization || 'unavailable'}</span></div>
+                  <div><span className="text-gray-500">Abuse Contact:</span> <span className="text-cyber-cyan">{sourceInfo.abuse_contact || 'unavailable'}</span></div>
+                </div>
+                {sourceInfo.attribution && (
+                  <p className="text-[10px] font-mono text-gray-500">{sourceInfo.attribution}</p>
+                )}
               </div>
             ) : sourceInfo.asset ? (
               <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-[11px] font-mono">

@@ -4,8 +4,9 @@ Privacy-Safe IP Enrichment Service (External Public IPs & Internal Assets).
 Rules:
   - Private (RFC1918/ULA), loopback, link-local, multicast, reserved, CGNAT,
     and documentation IPs are NEVER sent to any external service (GeoIP or RDAP).
-  - Public IPs optionally consult local MaxMind GeoLite2 .mmdb files (GEOIP_PATH);
-    if files or geoip2 package are absent, return status="unavailable" cleanly.
+  - Public IPs auto-detect local .mmdb databases in GEOIP_PATH via `maxminddb`
+    (matching City, ASN, or Country in metadata database_type regardless of filename)
+    and return DB-IP / GeoLite2 attribution, degrading cleanly to "unavailable".
   - RDAP lookup (3-second timeout, cached 7 days in tbl_ip_enrichment_cache) runs
     lazily only when an analyst/investigator opens an alert or escalates a case,
     never at ingestion time.
@@ -18,9 +19,9 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import requests
 from django.conf import settings
@@ -29,6 +30,8 @@ from django.utils import timezone
 logger = logging.getLogger("cybershield.detection.enrichment")
 
 APPROX_NOTE = "Approximate. An IP identifies a connection, not a person."
+DBIP_ATTRIBUTION = "IP Geolocation by DB-IP, https://db-ip.com"
+MAXMIND_ATTRIBUTION = "This product includes GeoLite2 data created by MaxMind, https://www.maxmind.com"
 RDAP_TIMEOUT_SECONDS = 3.0
 RDAP_CACHE_TTL_DAYS = 7
 OWNER_VISIBLE_ROLES = frozenset({"INVESTIGATOR", "ORG_MANAGER", "SYS_ADMIN", "SUPER_ADMIN"})
@@ -88,55 +91,161 @@ def _get_geoip_dir() -> Optional[Path]:
     return p if p.exists() and p.is_dir() else None
 
 
+def _detect_provider(database_type: str, description: Any = None) -> tuple[str, str]:
+    desc_text = ""
+    if isinstance(description, dict):
+        desc_text = " ".join(str(v) for v in description.values())
+    elif description:
+        desc_text = str(description)
+    combined = f"{database_type} {desc_text}".lower()
+    if "dbip" in combined or "db-ip" in combined:
+        return "DB-IP", DBIP_ATTRIBUTION
+    return "GeoLite2", MAXMIND_ATTRIBUTION
+
+
+def inspect_geoip_directory(geoip_dir: Optional[Path] = None) -> List[Dict[str, Any]]:
+    """
+    Scan GEOIP_PATH for .mmdb files and inspect their metadata via maxminddb.
+    Returns metadata dicts with path, database_type, roles, provider, build_date, age_days.
+    """
+    target_dir = geoip_dir if geoip_dir is not None else _get_geoip_dir()
+    if target_dir is None or not target_dir.exists() or not target_dir.is_dir():
+        return []
+    try:
+        import maxminddb
+    except ImportError:
+        return []
+
+    now_utc = datetime.now(tz=dt_timezone.utc)
+    found: List[Dict[str, Any]] = []
+    for mmdb_path in sorted(target_dir.glob("*.mmdb")):
+        try:
+            with maxminddb.open_database(str(mmdb_path)) as reader:
+                meta = reader.metadata()
+                db_type = str(getattr(meta, "database_type", "") or "")
+                desc = getattr(meta, "description", None)
+                build_epoch = getattr(meta, "build_epoch", None)
+                provider, attribution = _detect_provider(db_type, desc)
+
+                db_lower = db_type.lower()
+                kinds = [k for k in ("City", "ASN", "Country") if k.lower() in db_lower]
+                if not kinds:
+                    continue
+
+                build_dt = (
+                    datetime.fromtimestamp(int(build_epoch), tz=dt_timezone.utc)
+                    if build_epoch is not None
+                    else None
+                )
+                age_days = round((now_utc - build_dt).total_seconds() / 86400.0, 1) if build_dt else None
+                found.append({
+                    "file": mmdb_path.name,
+                    "path": str(mmdb_path),
+                    "database_type": db_type,
+                    "kinds": kinds,
+                    "provider": provider,
+                    "attribution": attribution,
+                    "build_epoch": int(build_epoch) if build_epoch is not None else 0,
+                    "build_date": build_dt.date().isoformat() if build_dt else None,
+                    "age_days": age_days,
+                    "stale_gt_60_days": bool(age_days is not None and age_days > 60.0),
+                })
+        except Exception as exc:
+            logger.warning("Failed inspecting MMDB '%s': %s", mmdb_path, exc)
+            continue
+    return found
+
+
 def lookup_geoip_local(ip_str: str) -> Dict[str, Any]:
-    """Look up country, city, ASN, org from local MaxMind GeoLite2 .mmdb files."""
-    geoip_dir = _get_geoip_dir()
-    base = {
+    """
+    Look up country, city, ASN, and organization from any City/Country/ASN .mmdb
+    files in GEOIP_PATH using maxminddb directly (supporting both DB-IP Lite and GeoLite2).
+    """
+    base: Dict[str, Any] = {
         "geoip_status": "unavailable",
+        "provider": None,
+        "attribution": None,
         "country": None,
         "city": None,
         "asn": None,
         "organization": None,
     }
+    geoip_dir = _get_geoip_dir()
     if geoip_dir is None:
         return base
 
     try:
-        import geoip2.database  # type: ignore
+        import maxminddb
     except ImportError:
         return base
 
-    city_db = geoip_dir / "GeoLite2-City.mmdb"
-    asn_db = geoip_dir / "GeoLite2-ASN.mmdb"
+    entries = inspect_geoip_directory(geoip_dir)
+    if not entries:
+        return base
+
+    # When multiple DBs serve the same kind (e.g. multiple City .mmdb files), pick the newest build date.
+    selected: List[Dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for role in ("City", "ASN", "Country"):
+        candidates = [e for e in entries if role in e["kinds"]]
+        if candidates:
+            best = max(candidates, key=lambda e: (e.get("build_epoch") or 0, e["file"]))
+            if best["path"] not in seen_paths:
+                seen_paths.add(best["path"])
+                selected.append(best)
+
     any_hit = False
+    providers_used: List[str] = []
+    attributions_used: List[str] = []
 
-    if city_db.exists():
+    for info in selected:
         try:
-            with geoip2.database.Reader(str(city_db)) as reader:
-                rec = reader.city(ip_str)
-                base["country"] = rec.country.name or rec.country.iso_code
-                base["city"] = rec.city.name
-                any_hit = True
-        except Exception:
-            pass
+            with maxminddb.open_database(info["path"]) as reader:
+                rec = reader.get(ip_str)
+        except Exception as exc:
+            logger.warning("GeoIP lookup error in %s for %s: %s", info["file"], ip_str, exc)
+            continue
+        if not isinstance(rec, dict):
+            continue
 
-    if asn_db.exists():
-        try:
-            with geoip2.database.Reader(str(asn_db)) as reader:
-                rec = reader.asn(ip_str)
-                base["asn"] = rec.autonomous_system_number
-                base["organization"] = rec.autonomous_system_organization
-                any_hit = True
-        except Exception:
-            pass
+        any_hit = True
+        if info["provider"] not in providers_used:
+            providers_used.append(info["provider"])
+        if info["attribution"] not in attributions_used:
+            attributions_used.append(info["attribution"])
+
+        country_obj = rec.get("country") or rec.get("registered_country") or {}
+        if isinstance(country_obj, dict) and base["country"] is None:
+            names = country_obj.get("names") or {}
+            base["country"] = (
+                (names.get("en") if isinstance(names, dict) else None)
+                or country_obj.get("iso_code")
+            )
+
+        city_obj = rec.get("city") or {}
+        if isinstance(city_obj, dict) and base["city"] is None:
+            c_names = city_obj.get("names") or {}
+            base["city"] = c_names.get("en") if isinstance(c_names, dict) else None
+
+        traits = rec.get("traits") if isinstance(rec.get("traits"), dict) else {}
+        if base["asn"] is None:
+            asn_val = rec.get("autonomous_system_number") or traits.get("autonomous_system_number")
+            if asn_val is not None:
+                base["asn"] = int(asn_val)
+        if base["organization"] is None:
+            org_val = rec.get("autonomous_system_organization") or traits.get("autonomous_system_organization")
+            if org_val:
+                base["organization"] = str(org_val)
 
     if any_hit:
         base["geoip_status"] = "available"
+        base["provider"] = providers_used[0] if len(providers_used) == 1 else " + ".join(providers_used)
+        base["attribution"] = " | ".join(attributions_used)
     return base
 
 
 def _extract_abuse_from_entities(entities: Any) -> Optional[str]:
-    """Recursively extract first abuse email (or tel/fn) from RDAP entity jCard arrays."""
+    """Recursively extract first abuse email from RDAP entity jCard arrays."""
     if not isinstance(entities, list):
         return None
 
@@ -247,6 +356,8 @@ def enrich_public_ip(ip_str: str, allow_rdap: bool = True) -> Dict[str, Any]:
         "scope": "external_public",
         "geoip_status": geo["geoip_status"],
         "rdap_status": rdap["rdap_status"],
+        "provider": geo["provider"],
+        "attribution": geo["attribution"],
         "country": geo["country"] or rdap.get("rdap_country"),
         "city": geo["city"],
         "asn": geo["asn"],
