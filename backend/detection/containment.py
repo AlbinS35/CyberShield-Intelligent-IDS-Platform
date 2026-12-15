@@ -236,6 +236,45 @@ def get_online_agent_for_tenant(tenant, now: datetime | None = None):
     )
 
 
+def find_active_block_or_queued_command(tenant, safe_ip: str, now: datetime | None = None):
+    """
+    Expire stale IPBlocklist / QUEUED BlockCommand rows for `tenant`, then return
+    (active_block, active_or_queued_cmd) if either already covers `safe_ip`.
+    """
+    from django.db.models import Q
+    from .models import BlockCommand, IPBlocklist
+
+    ref_now = now or datetime.now(tz=dt_timezone.utc)
+    IPBlocklist.objects.filter(
+        tenant=tenant,
+        is_active=True,
+        expires_at__isnull=False,
+        expires_at__lte=ref_now,
+    ).update(is_active=False)
+    BlockCommand.objects.filter(
+        tenant=tenant,
+        status=BlockCommand.Status.QUEUED,
+        expires_at__lte=ref_now,
+    ).update(status=BlockCommand.Status.EXPIRED, result_message="Expired before pickup")
+
+    active_block = (
+        IPBlocklist.objects.filter(tenant=tenant, ip_address=safe_ip, is_active=True)
+        .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=ref_now))
+        .first()
+    )
+    active_cmd = (
+        BlockCommand.objects.filter(
+            tenant=tenant,
+            ip=safe_ip,
+            status__in=[BlockCommand.Status.QUEUED, BlockCommand.Status.APPLIED],
+            expires_at__gt=ref_now,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    return active_block, active_cmd
+
+
 def queue_block_command(
     tenant,
     ip: object,
@@ -245,15 +284,28 @@ def queue_block_command(
     agent=None,
     now: datetime | None = None,
 ):
-    """Create a QUEUED BlockCommand after re-validating with is_blockable_ip."""
+    """
+    Create a QUEUED BlockCommand after re-validating with is_blockable_ip,
+    deduplicating against any existing unexpired QUEUED or APPLIED command for
+    (tenant, ip).
+    """
     from .models import BlockCommand
 
     allowed, reject_reason = is_blockable_ip(tenant, ip)
     if not allowed:
         raise ValueError(reject_reason)
     safe_ip = str(_normalize_ip(ip))
-    expires_at = compute_auto_block_expires_at(now=now)
-    target_agent = agent if agent is not None else get_online_agent_for_tenant(tenant, now=now)
+    ref_now = now or datetime.now(tz=dt_timezone.utc)
+    expires_at = compute_auto_block_expires_at(now=ref_now)
+
+    _blk, existing_cmd = find_active_block_or_queued_command(tenant, safe_ip, now=ref_now)
+    if existing_cmd is not None:
+        if expires_at > existing_cmd.expires_at:
+            existing_cmd.expires_at = expires_at
+            existing_cmd.save(update_fields=["expires_at"])
+        return existing_cmd
+
+    target_agent = agent if agent is not None else get_online_agent_for_tenant(tenant, now=ref_now)
     return BlockCommand.objects.create(
         tenant=tenant,
         agent=target_agent,

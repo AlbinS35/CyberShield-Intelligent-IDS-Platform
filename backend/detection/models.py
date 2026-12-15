@@ -202,6 +202,10 @@ class PlaybookExecution(models.Model):
     stderr = models.TextField(blank=True)
     exit_code = models.IntegerField(null=True, blank=True)
     is_dry_run = models.BooleanField(default=False)
+    repeat_count = models.PositiveIntegerField(
+        default=1,
+        help_text="Number of matching rejected/deduplicated attempts folded into this record",
+    )
     executed_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
 

@@ -18,7 +18,7 @@ import subprocess
 import shlex
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from celery import shared_task
 
 logger = logging.getLogger("cybershield.detection.tasks")
@@ -29,6 +29,84 @@ _WS_FAIL_LOG_INTERVAL_SECONDS = 60.0
 _STAGE2_ERR_LOCK = threading.Lock()
 _LAST_STAGE2_ERR_MONO = 0.0
 _STAGE2_ERR_INTERVAL_SECONDS = 60.0
+_REJECT_LOG_LOCK = threading.Lock()
+_LAST_REJECT_LOG_MONO = 0.0
+_REJECT_LOG_INTERVAL_SECONDS = 60.0
+_REJECT_AGG_COUNTS: dict[tuple[str, str, str], int] = {}
+
+
+def _log_rejected_aggregated(tenant_id, ip_str: str, reason: str, force_flush: bool = False) -> bool:
+    """
+    Aggregate REJECTED playbook logs and emit at most one summary line per 60 seconds
+    (with counts instead of one log line per event). First rejection emits immediately.
+    Returns True if a log line was emitted on this call.
+    """
+    global _LAST_REJECT_LOG_MONO
+    key = (str(tenant_id), str(ip_str), str(reason))
+    now_m = time.monotonic()
+    summary_parts = None
+    total_count = 0
+    with _REJECT_LOG_LOCK:
+        _REJECT_AGG_COUNTS[key] = _REJECT_AGG_COUNTS.get(key, 0) + 1
+        elapsed = now_m - _LAST_REJECT_LOG_MONO
+        if force_flush or _LAST_REJECT_LOG_MONO == 0.0 or elapsed >= _REJECT_LOG_INTERVAL_SECONDS:
+            total_count = sum(_REJECT_AGG_COUNTS.values())
+            items = sorted(_REJECT_AGG_COUNTS.items(), key=lambda kv: -kv[1])[:5]
+            summary_parts = "; ".join(
+                f"tenant={k[0]} ip={k[1]} count={v} ({k[2]})" for k, v in items
+            )
+            _REJECT_AGG_COUNTS.clear()
+            _LAST_REJECT_LOG_MONO = now_m
+    if summary_parts:
+        logger.warning(f"[Playbook REJECTED Summary] total={total_count}: {summary_parts}")
+        return True
+    return False
+
+
+def _record_rejected_execution(playbook, alert, ip_for_db: str | None, ip_label: str, reason: str, dry_run: bool) -> str:
+    """
+    Record at most one REJECTED PlaybookExecution per (tenant, ip, reason) per 10 minutes,
+    incrementing repeat_count on repeats inside the window.
+    """
+    from django.db import transaction
+    from django.db.models import F
+    from .models import PlaybookExecution
+
+    now = datetime.now(tz=timezone.utc)
+    window_start = now - timedelta(minutes=10)
+    with transaction.atomic():
+        existing = (
+            PlaybookExecution.objects.select_for_update()
+            .filter(
+                playbook__tenant=playbook.tenant,
+                status=PlaybookExecution.ExecStatus.REJECTED,
+                target_ip=ip_for_db,
+                stderr=reason,
+                executed_at__gte=window_start,
+            )
+            .order_by("-executed_at")
+            .first()
+        )
+        if existing is not None:
+            PlaybookExecution.objects.filter(pk=existing.pk).update(
+                repeat_count=F("repeat_count") + 1,
+                completed_at=now,
+            )
+            exec_id = str(existing.id)
+        else:
+            ex = PlaybookExecution.objects.create(
+                playbook=playbook,
+                alert=alert,
+                target_ip=ip_for_db,
+                status=PlaybookExecution.ExecStatus.REJECTED,
+                stderr=reason,
+                is_dry_run=dry_run,
+                repeat_count=1,
+                completed_at=now,
+            )
+            exec_id = str(ex.id)
+    _log_rejected_aggregated(playbook.tenant_id, ip_label, reason)
+    return exec_id
 
 # ── Confidence Gate Configuration ─────────────────────────────────────────────
 # AUTO playbooks only fire when BOTH conditions are met:
@@ -709,6 +787,71 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
     if alert_id:
         alert = Alert.objects.filter(id=alert_id).first()
 
+    from .containment import (
+        _normalize_ip,
+        check_and_enforce_active_block_cap,
+        compute_auto_block_expires_at,
+        find_active_block_or_queued_command,
+        get_online_agent_for_tenant,
+        is_blockable_ip,
+        queue_block_command,
+    )
+
+    if target_ip:
+        allowed, reject_reason = is_blockable_ip(playbook.tenant, target_ip)
+        if not allowed:
+            try:
+                ip_for_db = str(_normalize_ip(target_ip))
+            except ValueError:
+                ip_for_db = None
+            return _record_rejected_execution(
+                playbook, alert, ip_for_db, str(target_ip), reject_reason, dry_run
+            )
+        safe_ip = str(_normalize_ip(target_ip))
+
+        if not dry_run:
+            cap_ok, cap_reason = check_and_enforce_active_block_cap(playbook.tenant, safe_ip)
+            if not cap_ok:
+                return _record_rejected_execution(
+                    playbook, alert, safe_ip, safe_ip, cap_reason, dry_run
+                )
+
+            existing_blk, existing_cmd = find_active_block_or_queued_command(playbook.tenant, safe_ip)
+            if existing_blk is not None or existing_cmd is not None:
+                from django.db.models import F
+                from .models import IPBlocklist
+                now_utc = datetime.now(tz=timezone.utc)
+                new_exp = compute_auto_block_expires_at(now=now_utc)
+                if existing_cmd is not None and new_exp > existing_cmd.expires_at:
+                    existing_cmd.expires_at = new_exp
+                    existing_cmd.save(update_fields=["expires_at"])
+                if existing_blk is not None and (existing_blk.expires_at is None or new_exp > existing_blk.expires_at):
+                    existing_blk.expires_at = new_exp
+                    existing_blk.save(update_fields=["expires_at"])
+                ref_exec_id = (
+                    (existing_cmd.playbook_execution_id if existing_cmd else None)
+                    or (existing_blk.playbook_execution_id if existing_blk else None)
+                )
+                if ref_exec_id is not None:
+                    PlaybookExecution.objects.filter(pk=ref_exec_id).update(
+                        repeat_count=F("repeat_count") + 1,
+                        completed_at=now_utc,
+                    )
+                    return str(ref_exec_id)
+                dedup_ex = PlaybookExecution.objects.create(
+                    playbook=playbook,
+                    alert=alert,
+                    target_ip=safe_ip,
+                    status=PlaybookExecution.ExecStatus.SIMULATED,
+                    stdout=f"[Deduplicated] Active block already covers {safe_ip}.",
+                    is_dry_run=False,
+                    exit_code=0,
+                    completed_at=now_utc,
+                )
+                return str(dedup_ex.id)
+    else:
+        safe_ip = "0.0.0.0"
+
     execution = PlaybookExecution.objects.create(
         playbook=playbook,
         alert=alert,
@@ -717,76 +860,42 @@ def execute_playbook(self, playbook_id: str, alert_id: str = None, target_ip: st
         is_dry_run=dry_run,
     )
 
-    from .containment import (
-        _normalize_ip,
-        check_and_enforce_active_block_cap,
-        compute_auto_block_expires_at,
-        get_online_agent_for_tenant,
-        is_blockable_ip,
-        queue_block_command,
-    )
-
     combined_stdout = []
     combined_stderr = []
     final_exit_code = 0
     ran_simulated = False
 
     try:
-        safe_ip = "0.0.0.0"
-        if target_ip:
-            allowed, reject_reason = is_blockable_ip(playbook.tenant, target_ip)
-            if not allowed:
-                logger.warning(
-                    f"[Playbook '{playbook.name}'] REJECTED target_ip '{target_ip}': {reject_reason}"
+        if target_ip and not dry_run:
+            online_agent = get_online_agent_for_tenant(playbook.tenant)
+            if online_agent is not None:
+                cmd_obj = queue_block_command(
+                    tenant=playbook.tenant,
+                    ip=safe_ip,
+                    reason=f"Auto-blocked by playbook: {playbook.name}",
+                    alert=alert,
+                    playbook_execution=execution,
+                    agent=online_agent,
                 )
-                execution.status = PlaybookExecution.ExecStatus.REJECTED
-                execution.stderr = reject_reason
-                execution.completed_at = datetime.now(tz=timezone.utc)
+                execution.status = PlaybookExecution.ExecStatus.PENDING
+                execution.stdout = (
+                    f"[On-Prem Agent '{online_agent.name}'] Queued BlockCommand {cmd_obj.id} "
+                    f"for {safe_ip} (expires {cmd_obj.expires_at.isoformat()})."
+                )
+                execution.exit_code = 0
                 execution.save()
+                from .models import IPBlocklist
+                IPBlocklist.objects.update_or_create(
+                    tenant=playbook.tenant,
+                    ip_address=safe_ip,
+                    defaults={
+                        "reason": f"Queued for agent {online_agent.name}: {playbook.name}",
+                        "playbook_execution": execution,
+                        "is_active": True,
+                        "expires_at": cmd_obj.expires_at,
+                    },
+                )
                 return str(execution.id)
-            safe_ip = str(_normalize_ip(target_ip))
-
-            if not dry_run:
-                cap_ok, cap_reason = check_and_enforce_active_block_cap(playbook.tenant, safe_ip)
-                if not cap_ok:
-                    logger.warning(
-                        f"[Playbook '{playbook.name}'] REJECTED target_ip '{safe_ip}': {cap_reason}"
-                    )
-                    execution.status = PlaybookExecution.ExecStatus.REJECTED
-                    execution.stderr = cap_reason
-                    execution.completed_at = datetime.now(tz=timezone.utc)
-                    execution.save()
-                    return str(execution.id)
-
-                online_agent = get_online_agent_for_tenant(playbook.tenant)
-                if online_agent is not None:
-                    cmd_obj = queue_block_command(
-                        tenant=playbook.tenant,
-                        ip=safe_ip,
-                        reason=f"Auto-blocked by playbook: {playbook.name}",
-                        alert=alert,
-                        playbook_execution=execution,
-                        agent=online_agent,
-                    )
-                    execution.status = PlaybookExecution.ExecStatus.PENDING
-                    execution.stdout = (
-                        f"[On-Prem Agent '{online_agent.name}'] Queued BlockCommand {cmd_obj.id} "
-                        f"for {safe_ip} (expires {cmd_obj.expires_at.isoformat()})."
-                    )
-                    execution.exit_code = 0
-                    execution.save()
-                    from .models import IPBlocklist
-                    IPBlocklist.objects.update_or_create(
-                        tenant=playbook.tenant,
-                        ip_address=safe_ip,
-                        defaults={
-                            "reason": f"Queued for agent {online_agent.name}: {playbook.name}",
-                            "playbook_execution": execution,
-                            "is_active": True,
-                            "expires_at": cmd_obj.expires_at,
-                        },
-                    )
-                    return str(execution.id)
 
         for raw_cmd in playbook.commands:
             # Substitute {ip} placeholder with the validated, normalised IP

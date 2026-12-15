@@ -2196,3 +2196,91 @@ class LabModePrivateCidrsTask1Test(TestCase):
             self.assertFalse(is_blockable_ip(self.tenant, "240.0.0.1")[0])
             self.assertFalse(is_blockable_ip(self.tenant, "192.168.56.2")[0])   # platform IP
             self.assertFalse(is_blockable_ip(self.tenant, "192.168.56.10")[0])  # allowlisted IP
+
+
+class FloodProtectionAndDedupTask2Test(TestCase):
+    """Task 2: 10-min REJECTED dedup + repeat_count, 1/min aggregated logging, and active/queued dedup."""
+
+    def setUp(self):
+        self.tenant = Tenant.objects.create(name="Dedup Org", slug="dedup-org")
+
+    def test_rejected_execution_dedup_repeat_counter_and_aggregated_logging(self):
+        from datetime import timedelta
+        from unittest.mock import patch
+        from django.utils import timezone
+        import detection.tasks as det_tasks
+        from detection.models import Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        pb = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Dedup PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+
+        # Reset aggregator state cleanly
+        det_tasks._LAST_REJECT_LOG_MONO = 0.0
+        det_tasks._REJECT_AGG_COUNTS.clear()
+
+        # 3 rejections inside 60s -> 1 PlaybookExecution with repeat_count=3, only 1 warning log
+        with patch("detection.tasks.time.monotonic", side_effect=[100.0, 101.0, 102.0, 165.0]):
+            with self.assertLogs("cybershield.detection.tasks", level="WARNING") as logs:
+                id1 = execute_playbook(str(pb.id), target_ip="192.168.1.99", dry_run=False)
+                id2 = execute_playbook(str(pb.id), target_ip="192.168.1.99", dry_run=False)
+                id3 = execute_playbook(str(pb.id), target_ip="192.168.1.99", dry_run=False)
+                # 4th call at t=165s (>60s later) flushes aggregated count=1 + prior suppressed 2
+                det_tasks._log_rejected_aggregated(self.tenant.id, "192.168.1.99", "flush-check")
+
+        self.assertEqual(id1, id2)
+        self.assertEqual(id2, id3)
+        qs = PlaybookExecution.objects.filter(playbook=pb, status=PlaybookExecution.ExecStatus.REJECTED)
+        self.assertEqual(qs.count(), 1)
+        self.assertEqual(qs.first().repeat_count, 3)
+
+        reject_logs = [l for l in logs.output if "Playbook REJECTED Summary" in l]
+        self.assertEqual(len(reject_logs), 2)
+        self.assertIn("total=3", reject_logs[1])
+
+        # Backdate beyond 10 minutes -> creates a new 2nd REJECTED record
+        PlaybookExecution.objects.filter(pk=id1).update(
+            executed_at=timezone.now() - timedelta(minutes=11)
+        )
+        id4 = execute_playbook(str(pb.id), target_ip="192.168.1.99", dry_run=False)
+        self.assertNotEqual(id1, id4)
+        self.assertEqual(qs.count(), 2)
+
+    def test_active_block_and_queued_command_are_deduplicated(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from detection.models import BlockCommand, EnforcementAgent, IPBlocklist, Playbook, PlaybookExecution
+        from detection.tasks import execute_playbook
+
+        pb = Playbook.objects.create(
+            tenant=self.tenant,
+            name="Agent Dedup PB",
+            trigger_mode=Playbook.TriggerMode.MANUAL,
+            commands=["echo DROP {ip}"],
+        )
+        EnforcementAgent.objects.create(
+            tenant=self.tenant,
+            name="gw-dedup",
+            api_key_hash=EnforcementAgent.hash_key("dedup-key"),
+            last_seen=timezone.now() - timedelta(seconds=30),
+            is_active=True,
+        )
+
+        # Trigger twice for the same public IP -> only 1 QUEUED BlockCommand, 1 IPBlocklist, 1 PlaybookExecution
+        eid1 = execute_playbook(str(pb.id), target_ip="198.51.100.77", dry_run=False)
+        eid2 = execute_playbook(str(pb.id), target_ip="198.51.100.77", dry_run=False)
+
+        self.assertEqual(eid1, eid2)
+        self.assertEqual(
+            BlockCommand.objects.filter(
+                tenant=self.tenant, ip="198.51.100.77", status=BlockCommand.Status.QUEUED
+            ).count(),
+            1,
+        )
+        self.assertEqual(IPBlocklist.objects.filter(tenant=self.tenant, ip_address="198.51.100.77", is_active=True).count(), 1)
+        ex = PlaybookExecution.objects.get(pk=eid1)
+        self.assertEqual(ex.repeat_count, 2)
