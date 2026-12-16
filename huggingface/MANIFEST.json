@@ -1,0 +1,27 @@
+{
+  "package": "cybershield-phase2-models",
+  "note": ".onnx binary weights are excluded from git via *.onnx; copy cnn_bilstm_seed43.onnx from backend/detection/core_ml/model_bin/ when uploading.",
+  "artifacts": {
+    "cnn_bilstm_seed43.onnx": {
+      "source_path": "backend/detection/core_ml/model_bin/cnn_bilstm_seed43.onnx",
+      "sha256": "fdbf23ee3ae8b38b83a6ea129cb57d7ac203bbe5219e606ee9f83dc2e69f439f",
+      "size_bytes": 335556
+    },
+    "cascade_config.json": {
+      "source_path": "backend/detection/core_ml/model_bin/cascade_config.json",
+      "sha256": "8549047067154fb4791cdd20fcc2ad482bdc023ba326c6e67ccfac5a969d0e94"
+    },
+    "suricata16_manifest.json": {
+      "source_path": "backend/detection/core_ml/model_bin/suricata16_manifest.json",
+      "sha256": "4cee2290061e8328e8eabe693c983a9c963c4f477cac73d385572b6db21d1136"
+    },
+    "suricata16_rf_model.pkl": {
+      "source_path": "backend/detection/core_ml/model_bin/suricata16_rf_model.pkl",
+      "sha256": "a3ccefa61c96c57d60b49becb8fb70bb3bd7d701a0965331b9ef1708bcd42b17"
+    },
+    "suricata16_scaler.pkl": {
+      "source_path": "backend/detection/core_ml/model_bin/suricata16_scaler.pkl",
+      "sha256": "fc967c4857ac97512d7b7bf37018f1ea0d863c05ba4413f0551800095eb8844e"
+    }
+  }
+}
