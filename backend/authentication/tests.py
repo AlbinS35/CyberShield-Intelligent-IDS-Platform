@@ -222,3 +222,46 @@ class RBACPermissionTest(TestCase):
         """No token = no access to any protected endpoint."""
         response = self.client.get("/api/auth/me/")
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+
+class SeedCredentialsSafetyTest(TestCase):
+    """Ensure bootstrap_db.create_seed_data requires DEMO_SEED_PASSWORD and never overwrites passwords."""
+
+    def test_seed_skips_without_env_and_preserves_changed_password(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        import bootstrap_db
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "DEMO_SEED_PASSWORD"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            buf_no_pw = io.StringIO()
+            with redirect_stdout(buf_no_pw):
+                bootstrap_db.create_seed_data()
+        self.assertEqual(User.objects.filter(email__endswith="@cybershield.demo").count(), 0)
+
+        pw_initial = "UnitTestSeed!111"
+        pw_rotated = "UnitTestRotated!222"
+        with patch.dict(os.environ, {"DEMO_SEED_PASSWORD": pw_initial}):
+            buf1 = io.StringIO()
+            with redirect_stdout(buf1):
+                bootstrap_db.create_seed_data()
+            self.assertNotIn(pw_initial, buf1.getvalue())
+
+            self.assertEqual(User.objects.filter(email__endswith="@cybershield.demo").count(), 4)
+            admin_user = User.objects.get(email="admin@cybershield.demo")
+            self.assertTrue(admin_user.check_password(pw_initial))
+
+            # Rotate password and re-run seed: changed password must NOT be overwritten
+            admin_user.set_password(pw_rotated)
+            admin_user.save()
+
+            buf2 = io.StringIO()
+            with redirect_stdout(buf2):
+                bootstrap_db.create_seed_data()
+            self.assertNotIn(pw_initial, buf2.getvalue())
+
+            admin_user.refresh_from_db()
+            self.assertTrue(admin_user.check_password(pw_rotated))
+            self.assertFalse(admin_user.check_password(pw_initial))
