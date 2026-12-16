@@ -3024,3 +3024,31 @@ class AllowlistValidationAuditTask2Test(TestCase):
         self.client.force_authenticate(user=self.sysadmin)
         self.assertEqual(self.client.post(url, {"ip_or_cidr": "10.0.0.0/8"}, format="json").status_code, 201)
         self.assertEqual(self.client.post(url, {"ip_or_cidr": "2001:db8::/32"}, format="json").status_code, 201)
+
+
+class HuggingFacePackageTest(TestCase):
+    """Step 3: verify huggingface/MANIFEST.json hashes and README headline metrics match results."""
+
+    def test_manifest_hashes_and_readme_results_match(self):
+        import hashlib
+        import json
+        from django.conf import settings
+
+        repo_root = settings.BASE_DIR.parent
+        hf_dir = repo_root / "huggingface"
+        manifest = json.loads((hf_dir / "MANIFEST.json").read_text(encoding="utf-8"))
+
+        for fname, info in manifest["artifacts"].items():
+            target = repo_root / info["source_path"]
+            self.assertTrue(target.exists(), f"Missing artifact for {fname}: {target}")
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            self.assertEqual(digest, info["sha256"], f"SHA-256 mismatch for {fname}")
+
+        readme_text = (hf_dir / "README.md").read_text(encoding="utf-8")
+        results_md = (
+            repo_root / "ml_pipeline" / "results" / "cascade_20261212T110316Z.md"
+        ).read_text(encoding="utf-8")
+
+        for headline in ("0.8495 +/- 0.0098", "70.1 +/- 38.3", "1114.5 +/- 3.1"):
+            self.assertIn(headline, readme_text)
+            self.assertIn(headline, results_md)
