@@ -60,19 +60,40 @@ Evaluated on `346,706` held-out test flows across seeds `[42, 43, 44]` (`RF sing
 
 ---
 
-## 5. Calibration (ECE / Brier) & Confidence `>= 0.85` Gate Analysis (`cascade_20261212T110316Z.md`)
+## 5. Calibration (ECE / Brier) & Confidence `>= 0.85` Gate Analysis (`cascade_20261212T110316Z.md` & `calibration_20261211T044130Z.json`)
 
-- **`(A) RF Alone` ECE, Brier & `>= 0.85` Gate:** **`not measured`** in `ml_pipeline/results/*.md`.
+- **`(A) RF Alone` (seed `42`, `calibration_20261211T044130Z.json`):** Multi-seed `(A)` ECE/Brier across `[42, 43, 44]` was not in `cascade_20261212T110316Z.md`; single-seed (`42`) values from `calibration_20261211T044130Z.json` are:
+  - Uncalibrated `(A) RF Alone`: ECE `0.017732`, Brier `0.046781`, Benign FF `>= 0.85`: `1113.88 / 100k` (`3,142 / 282,077`).
+  - Sigmoid-calibrated RF (`best_calibration_method`, `v3.1-suricata16-sigmoid`): ECE `0.016477`, Brier `0.048681`, Benign FF `>= 0.85`: `97.85 / 100k` (`276 / 282,077`); Isotonic ECE `0.016512`.
 
 | Strategy | ECE | Brier Score | Benign False Flag `>= 0.85` (`/ 100k`) |
 | :--- | :---: | :---: | :---: |
-| `(A) RF Alone` | `not measured` | `not measured` | `not measured` |
+| `(A) RF Alone (uncalibrated, seed 42)` | `0.017732` | `0.046781` | `1113.88 / 100k` |
+| `RF Sigmoid Calibrated (seed 42)` | `0.016477` | `0.048681` | `97.85 / 100k` |
 | `(B) CNN-BiLSTM Alone` | `0.0054 +/- 0.0016` | `0.0177 +/- 0.0024` | `252.5 / 100k` |
 | `(C) Cascade Policy 1` | `0.0074 +/- 0.0008` | `0.0206 +/- 0.0020` | `35.0 / 100k` |
 | `(D) Late Fusion` | `0.0094 +/- 0.0016` | `0.0187 +/- 0.0019` | `7.1 / 100k` |
 | `(E) Cascade Policy 2 (val-routed)` | `0.0088 +/- 0.0016` | `0.0233 +/- 0.0046` | `75.5 / 100k` |
 
-### Per-Class `>= 0.85` Precision / Coverage / Benign False Flag (`/ 100k`)
+### Per-Class `>= 0.85` Precision / Coverage / Benign False Flag
+
+**`(A) RF Alone` (uncalibrated, seed `42`, `calibration_20261211T044130Z.json`):**
+- BENIGN (`282,077`): Precision `0.99019`, Coverage `0.982923`
+- DOS_DDOS (`62,390`): Precision `0.997914`, Coverage `0.858759`
+- PORTSCAN (`284`): Precision `0.28125`, Coverage `0.887324`
+- BRUTEFORCE (`1,253`): Precision `0.99081`, Coverage `0.946528`
+- WEBATTACK (`431`): Precision `0.129013`, Coverage `0.979118`
+- BOT (`260`): Precision `0.631068`, Coverage `1.0`
+- INFILTRATION (`11`): Precision `1.0`, Coverage `0.545455`
+
+**`(A) RF Sigmoid Calibrated` (seed `42`, `calibration_20261211T044130Z.json`):**
+- BENIGN (`282,077`): Precision `0.983141`, Coverage `0.988422`
+- DOS_DDOS (`62,390`): Precision `0.997979`, Coverage `0.862542`
+- PORTSCAN (`284`): Precision `0.28139`, Coverage `0.883803`
+- BRUTEFORCE (`1,253`): Precision `0.994128`, Coverage `0.94573`
+- WEBATTACK (`431`): Precision `null` (`0 / 0`), Coverage `0.0`
+- BOT (`260`): Precision `0.637056`, Coverage `0.965385`
+- INFILTRATION (`11`): Precision `1.0`, Coverage `0.454545`
 
 **`(C) Cascade Policy 1`:**
 - Benign (`282,077`): Precision `0.9888 +/- 0.0012`, Coverage `0.9984 +/- 0.0008`, Benign FF `0.0`
@@ -96,7 +117,15 @@ Evaluated on `346,706` held-out test flows across seeds `[42, 43, 44]` (`RF sing
 
 ## 6. Additional Checks & Ablations
 
-- **SMOTE vs Class-Weights Ablation:** **`not measured`** (no ablation result exists in `ml_pipeline/results/*.md`).
+- **SMOTE vs Class-Weights Ablation (Seed `42` CNN-BiLSTM, `434,350` real train / `170,232` val / `346,706` test windows, `epochs_requested=15`):**
+
+| Training Rebalancing | Run ID | Best Epoch | Val Macro-F1 | Test Macro-F1 (`sup>=50`) | FPR / 100k Benign | Bot Test F1 | WebAttack Test F1 | PortScan Test F1 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| SMOTE (`target=5000`) | `cnn_bilstm_20261212T060920Z` | `4` (early-stopped ep `8`) | `0.794522` | `0.742515` | `430.38` | `0.129298` | `0.730077` | `0.64` |
+| Class-Weights (`smote=false`) | `cnn_bilstm_20261212T101228Z` | `15` (of `15` max) | `0.746598` | `0.702087` | `1388.63` | `0.149001` | `0.567852` | `0.568528` |
+
+  > **Note:** The class-weighted run reached its best validation macro-F1 (`0.746598`, up from `0.629351` at epoch `14`) at `epoch 15` and was **still improving at the 15-epoch cap** (`epochs_requested: 15`).
+
 - **Redis Streams Ingestion Benchmark:** **`not measured`** (no local Redis instance responded to `redis-cli ping`).
 - **Live-vs-Offline Stage-2 Replay (`replay_20261215T044252Z.md`):** On a `30,000`-flow contiguous test slice (`[253187:283187]`), shadow mode achieved `100.0000%` (`30,000 / 30,000`) label agreement across `rf_only`, `policy1`, and `policy2` (`4.768e-07` max CNN prob abs diff), and active mode produced `0` gate, allowlist, or `UNSCORED` violations. (Elapsed wall time `3360.96s` reflects database row writes in the test harness, not model inference latency.)
 
@@ -109,4 +138,4 @@ Evaluated on `346,706` held-out test flows across seeds `[42, 43, 44]` (`RF sing
 3. **Do NOT call the split cross-day `"day-based splits"`** — it is **within-day chronological splitting (`K=10` contiguous chunks per day with boundary gaps)** so single-day attack classes appear in both train and test.
 4. **Do NOT present `~7.8 ms` / `0.21 ms` as end-to-end API latency** — those timings are **isolated single-row CPU model inference latencies**, excluding HTTP, serialization, Redis, and PostgreSQL writes.
 5. **Do NOT treat `+/-` values as cross-split variance** — they measure **model training seed variance (`[42, 43, 44]`) on one fixed split**.
-6. **Do NOT cite unmeasured figures** for SMOTE vs class-weights ablation, `(A) RF Alone` ECE/gate metrics, or Redis Streams events/sec (`not measured`).
+6. **Do NOT cite unmeasured figures** for Redis Streams events/sec (`not measured`) or claim multi-seed ECE for `(A) RF Alone` (RF ECE/gate numbers above are single-seed `42`).
