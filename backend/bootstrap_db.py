@@ -148,7 +148,9 @@ def run_migrations() -> None:
 
 
 def create_seed_data() -> None:
-    """Seed an Organization, CoreUser, and Login in tbl_ tables for testing."""
+    """Seed an Organization, demo Users (only if DEMO_SEED_PASSWORD is set), and sample compliance reports."""
+    import logging
+
     print("\n[Seed] Creating demo data in tbl_ schema...")
 
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "cybershield_core.settings")
@@ -157,34 +159,37 @@ def create_seed_data() -> None:
 
     from authentication.models import Tenant, User
 
+    seed_password = os.environ.get("DEMO_SEED_PASSWORD", "").strip()
+    if not seed_password:
+        logging.getLogger("cybershield.bootstrap").warning(
+            "DEMO_SEED_PASSWORD is not set; skipping demo user creation."
+        )
+        print("  [WARN] DEMO_SEED_PASSWORD is not set; skipping demo user creation.")
+        return
+
     tenant, created = Tenant.objects.get_or_create(
         name="CyberShield Demo Bank",
         defaults={"slug": "cybershield-demo", "industry": "Banking", "is_active": True},
     )
     print(f"  Tenant: {tenant.name} ({'created' if created else 'exists'})")
 
-    # Login credential for each role
+    # Login credential for each role (never reset passwords for existing users)
     demo_accounts = [
-        ("analyst@cybershield.demo",      User.Role.ANALYST,      "CyberShield@2024", "Demo", "Analyst"),
-        ("investigator@cybershield.demo", User.Role.INVESTIGATOR, "CyberShield@2024", "Demo", "Investigator"),
-        ("admin@cybershield.demo",        User.Role.SYS_ADMIN,    "CyberShield@2024", "Demo", "Admin"),
-        ("manager@cybershield.demo",      User.Role.ORG_MANAGER,  "CyberShield@2024", "Demo", "Manager"),
+        ("analyst@cybershield.demo",      User.Role.ANALYST,      "Demo", "Analyst"),
+        ("investigator@cybershield.demo", User.Role.INVESTIGATOR, "Demo", "Investigator"),
+        ("admin@cybershield.demo",        User.Role.SYS_ADMIN,    "Demo", "Admin"),
+        ("manager@cybershield.demo",      User.Role.ORG_MANAGER,  "Demo", "Manager"),
     ]
 
-    for email, role, password, first_name, last_name in demo_accounts:
+    for email, role, first_name, last_name in demo_accounts:
         user, created = User.objects.get_or_create(
             email=email,
             defaults={"first_name": first_name, "last_name": last_name, "tenant": tenant, "role": role},
         )
         if created:
-            user.set_password(password)
+            user.set_password(seed_password)
             user.save()
-        # Also update password if user exists to ensure it matches the demo password
-        elif not user.check_password(password):
-            user.set_password(password)
-            user.save()
-            print(f"  User: {email} [{role}] (password updated)")
-            
+
         print(f"  User: {email} [{role}] ({'created' if created else 'exists'})")
 
     # Seed initial compliance reports for the demo tenant
@@ -247,8 +252,7 @@ def create_seed_data() -> None:
         print(f"  [WARN] Failed to seed compliance reports: {e}")
 
     print("\n[OK] Seed data created.")
-    print("   Login at POST /api/auth/login/ with any of the above emails")
-    print("   and password: CyberShield@2024")
+    print("   Login at POST /api/auth/login/ using the configured DEMO_SEED_PASSWORD.")
 
 
 if __name__ == "__main__":
