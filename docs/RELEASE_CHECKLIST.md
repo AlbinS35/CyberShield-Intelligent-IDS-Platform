@@ -49,7 +49,9 @@ Ordered release procedure for merging Phase 2 into `main` without breaking live 
   - `GEOIP_PATH` (default: empty)
   - `ASSET_RISK_DECAY_HALF_LIFE_DAYS` (default: `7.0`)
   - `ENABLE_DEBUG_IP` (default: `false` — preview only)
-  - `DEMO_SEED_PASSWORD` (no default; required only to run `manage.py seed_demo_firm`)
+  - `ENABLE_SEED_ENDPOINT` (default: `False` — keep false in production; `/api/seed/` returns 404 when off)
+  - `RUN_DEMO_SEED` (default: `false` — keep false in production so `build.sh` skips demo seeding)
+  - `DEMO_SEED_PASSWORD` (no default; required only for `manage.py seed_demo_firm` or when `RUN_DEMO_SEED=true`)
 - [ ] **8. Merge to `main` and tag release:**
   Once preview checks and migrations succeed on the rehearsal DB, merge the verified Phase 2 branch into `main` and create annotated tag `v2.0-phase2`.
 - [ ] **9. Rollback procedure:**
