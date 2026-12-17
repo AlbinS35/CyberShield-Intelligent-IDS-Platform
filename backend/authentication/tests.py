@@ -268,3 +268,41 @@ class SeedCredentialsSafetyTest(TestCase):
             admin_user.refresh_from_db()
             self.assertTrue(admin_user.check_password(pw_rotated))
             self.assertFalse(admin_user.check_password(pw_initial))
+
+
+class SeedEndpointHardeningTest(TestCase):
+    """Task 4: /api/seed/ requires ENABLE_SEED_ENDPOINT=True and SUPER_ADMIN, returning 404 when off."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.tenant = make_tenant(name="Seed Guard Org", slug="seed-guard")
+        self.analyst = make_user(self.tenant, email="seed_ana@test.org", role=User.Role.ANALYST)
+        self.sys_admin = make_user(self.tenant, email="seed_adm@test.org", role=User.Role.SYS_ADMIN)
+        self.super_admin = make_user(self.tenant, email="seed_sa@test.org", role=User.Role.SUPER_ADMIN)
+
+    def test_seed_endpoint_returns_404_when_flag_off_regardless_of_debug(self):
+        from django.test import override_settings
+
+        for dbg in (False, True):
+            with override_settings(ENABLE_SEED_ENDPOINT=False, DEBUG=dbg):
+                self.client.force_authenticate(user=None)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
+                self.client.force_authenticate(user=self.super_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_seed_endpoint_requires_super_admin_when_flag_on(self):
+        import os
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "DEMO_SEED_PASSWORD"}
+        for dbg in (False, True):
+            with override_settings(ENABLE_SEED_ENDPOINT=True, DEBUG=dbg), patch.dict(os.environ, clean_env, clear=True):
+                self.client.force_authenticate(user=None)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_401_UNAUTHORIZED)
+                self.client.force_authenticate(user=self.analyst)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
+                self.client.force_authenticate(user=self.sys_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
+                self.client.force_authenticate(user=self.super_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_200_OK)

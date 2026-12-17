@@ -14,6 +14,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # ─── Security ────────────────────────────────────────────────────────────────
 SECRET_KEY = config("DJANGO_SECRET_KEY", default="CHANGE_ME_IN_PRODUCTION_USE_ENV_VAR")
 DEBUG = True
+ENABLE_SEED_ENDPOINT = str(config("ENABLE_SEED_ENDPOINT", default="false")).strip().lower() in (
+    "1", "true", "yes", "on"
+)
 
 # Accept ALLOWED_HOSTS as either space-separated or comma-separated in .env
 ALLOWED_HOSTS = ["*"] # Or specify your .onrender.com domain
