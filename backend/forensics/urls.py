@@ -10,6 +10,7 @@ from .views import (
     CaseTimelineViewSet,
     EventMerkleProofView,
     VerifyMerkleProofView,
+    SealDueMerkleBatchesView,
 )
 
 router = DefaultRouter()
@@ -20,5 +21,6 @@ router.register("timeline", CaseTimelineViewSet, basename="timeline")
 urlpatterns = [
     path("events/<uuid:event_id>/merkle-proof/", EventMerkleProofView.as_view(), name="event-merkle-proof"),
     path("verify-proof/", VerifyMerkleProofView.as_view(), name="verify-merkle-proof"),
+    path("merkle/seal-due/", SealDueMerkleBatchesView.as_view(), name="merkle-seal-due"),
     path("", include(router.urls)),
 ]

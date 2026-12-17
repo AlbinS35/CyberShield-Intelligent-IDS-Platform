@@ -5,6 +5,8 @@ timeline reconstruction, and chain-of-custody tracking.
 """
 
 from django.shortcuts import get_object_or_404
+from django.utils.decorators import method_decorator
+from django.views.decorators.csrf import csrf_exempt
 from rest_framework import viewsets, generics, permissions, status, parsers
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -452,3 +454,73 @@ class VerifyMerkleProofView(APIView):
             "root": root,
             "tenant_batch_found": tenant_batch_found,
         })
+
+
+_SEAL_DUE_THROTTLE_KEY = "cybershield:merkle:seal_due:throttle"
+_SEAL_DUE_THROTTLE_SECONDS = 60
+
+
+@method_decorator(csrf_exempt, name="dispatch")
+class SealDueMerkleBatchesView(APIView):
+    """
+    POST /api/forensics/merkle/seal-due/
+    External-cron trigger for seal_due_batches() guarded by CRON_SECRET + X-Cron-Secret.
+    Disabled (404) when CRON_SECRET is unset/empty; throttled to max 1 successful run / 60s.
+    """
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = []
+
+    def post(self, request):
+        import hmac
+        import logging
+        import os
+        from django.conf import settings as django_settings
+        from django.core.cache import cache
+        from .services import seal_due_batches
+
+        expected_secret = (
+            os.environ["CRON_SECRET"].strip()
+            if "CRON_SECRET" in os.environ
+            else str(getattr(django_settings, "CRON_SECRET", "") or "").strip()
+        )
+        if not expected_secret:
+            return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        provided_secret = (
+            request.headers.get("X-Cron-Secret")
+            or request.META.get("HTTP_X_CRON_SECRET")
+            or ""
+        )
+        if not provided_secret or not hmac.compare_digest(
+            str(provided_secret).encode("utf-8"),
+            expected_secret.encode("utf-8"),
+        ):
+            return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
+
+        # At most 1 successful run per 60s (LocMemCache or ResilientRedisCache fallback)
+        try:
+            if cache.get(_SEAL_DUE_THROTTLE_KEY):
+                return Response(
+                    {"detail": "Rate limit exceeded."},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+        except Exception:
+            pass
+
+        counts = seal_due_batches()
+
+        try:
+            cache.set(_SEAL_DUE_THROTTLE_KEY, "1", timeout=_SEAL_DUE_THROTTLE_SECONDS)
+        except Exception:
+            pass
+
+        logging.getLogger("cybershield.forensics.cron").info(
+            "merkle.seal_due: tenants_checked=%d batches_sealed=%d batches_upgraded=%d errors=%d",
+            counts["tenants_checked"],
+            counts["batches_sealed"],
+            counts["batches_upgraded"],
+            counts["errors"],
+        )
+        return Response(counts, status=status.HTTP_200_OK)

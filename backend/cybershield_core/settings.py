@@ -437,4 +437,7 @@ ASSET_RISK_SEVERITY_WEIGHTS = {
 }
 ASSET_RISK_DECAY_HALF_LIFE_DAYS = float(config("ASSET_RISK_DECAY_HALF_LIFE_DAYS", default="7.0"))
 MERKLE_ANCHOR = config("MERKLE_ANCHOR", default="none").strip().lower()
+MERKLE_MIN_BATCH_EVENTS = max(1, config("MERKLE_MIN_BATCH_EVENTS", default=10, cast=int))
+MERKLE_MAX_AGE_MINUTES = max(1, config("MERKLE_MAX_AGE_MINUTES", default=60, cast=int))
+CRON_SECRET = config("CRON_SECRET", default="").strip()
 
