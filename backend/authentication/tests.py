@@ -438,3 +438,104 @@ class SeedEndpointHardeningTest(TestCase):
                 self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
                 self.client.force_authenticate(user=self.super_admin)
                 self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_200_OK)
+
+
+class PostDeployCheckScriptTest(TestCase):
+    """Task 1: scripts/post_deploy_check.py verifies endpoints with mocked HTTP responses (no network)."""
+
+    @staticmethod
+    def _load_module():
+        import importlib.util
+        from django.conf import settings
+
+        script_path = settings.BASE_DIR.parent / "scripts" / "post_deploy_check.py"
+        spec = importlib.util.spec_from_file_location("post_deploy_check", str(script_path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_post_deploy_checks_pass_and_detect_failures(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from email.message import Message
+        from unittest.mock import patch
+
+        mod = self._load_module()
+
+        class _FakeResp:
+            def __init__(self, status_code: int, payload, headers=None):
+                self._status = status_code
+                self._body = json.dumps(payload).encode("utf-8")
+                msg = Message()
+                for k, v in (headers or {}).items():
+                    msg[k] = v
+                self.headers = msg
+
+            def getcode(self):
+                return self._status
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def make_urlopen(overrides=None):
+            ov = overrides or {}
+
+            def _fake_urlopen(req, timeout=60):
+                url = req.full_url
+                if url.endswith("/api/health/"):
+                    return ov.get("health", _FakeResp(200, {"status": "ok"}))
+                if url.endswith("/api/health/detail/"):
+                    return ov.get("detail", _FakeResp(401, {"detail": "Unauthorized"}))
+                if url.endswith("/api/seed/"):
+                    return ov.get("seed", _FakeResp(404, {"detail": "Not found"}))
+                if url.endswith("/api/auth/debug-ip/"):
+                    return ov.get("debug_ip", _FakeResp(404, {"detail": "Not found"}))
+                if url.endswith("/api/auth/tenants/"):
+                    return ov.get(
+                        "tenants",
+                        _FakeResp(
+                            200,
+                            {
+                                "results": [
+                                    {
+                                        "id": "t-1",
+                                        "name": "Demo",
+                                        "slug": "demo",
+                                        "industry": "Finance",
+                                        "is_active": True,
+                                    }
+                                ]
+                            },
+                        ),
+                    )
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            return _fake_urlopen
+
+        buf_ok = io.StringIO()
+        with patch("urllib.request.urlopen", side_effect=make_urlopen()):
+            with redirect_stdout(buf_ok):
+                rc_ok = mod.run_checks("https://preview.example.invalid", timeout=5)
+        self.assertEqual(rc_ok, 0)
+        self.assertNotIn("[FAIL]", buf_ok.getvalue())
+
+        # Failure conditions: extra field in /api/health/, 200 on debug-ip, "password" header
+        buf_fail = io.StringIO()
+        bad_overrides = {
+            "health": _FakeResp(200, {"status": "ok", "model": {"loaded": True}}),
+            "debug_ip": _FakeResp(200, {"remote_addr": "1.2.3.4"}, headers={"X-Leak": "password-hint"}),
+        }
+        with patch("urllib.request.urlopen", side_effect=make_urlopen(bad_overrides)):
+            with redirect_stdout(buf_fail):
+                rc_fail = mod.run_checks("https://preview.example.invalid", timeout=5)
+        self.assertEqual(rc_fail, 1)
+        self.assertIn("[FAIL] GET /api/health/", buf_fail.getvalue())
+        self.assertIn("[FAIL] GET /api/auth/debug-ip/", buf_fail.getvalue())
+        self.assertIn("[FAIL] Response headers free of 'password'", buf_fail.getvalue())

@@ -23,6 +23,7 @@ Ordered release procedure for merging Phase 2 into `main` without breaking live 
 - [ ] **5. Verify split health endpoints:**
   - Confirm `GET /api/health/` is public and returns **only** `{"status": "ok" | "degraded"}` (no model, cache, or version fields).
   - Confirm `GET /api/health/detail/` returns `401`/`403` for anonymous and `ANALYST` users, and returns `200` with `model`, `stage2`, `cache`, and `version` for `ORG_MANAGER` and `SYS_ADMIN`.
+  - Run automated smoke verification (use `--timeout 60` for Render free-tier cold starts): `python scripts/post_deploy_check.py https://<your-backend-url> --timeout 60`.
 - [ ] **6. Measure `TRUSTED_PROXY_COUNT` and lock down `debug-ip`:**
   Temporarily set `ENABLE_DEBUG_IP=true` on the preview service only, send direct Render and Vercel-rewrite `curl` probes as `SYS_ADMIN` (with and without spoofed `X-Forwarded-For`), set `TRUSTED_PROXY_COUNT` to the measured proxy hop count, then **unset `ENABLE_DEBUG_IP` (`false`)** and remove the temporary diagnostic endpoint before final production use.
 - [ ] **7. Audit new Phase 2 environment variables (names & defaults only — never commit secret values):**
