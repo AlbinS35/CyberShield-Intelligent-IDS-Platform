@@ -4,9 +4,8 @@ import { useAuth } from '../../context/AuthContext'
 import { useQuery } from '@tanstack/react-query'
 import { authAPI } from '../../api'
 import {
-  Shield, Fingerprint, SlidersHorizontal, BarChart3,
-  Eye, EyeOff, Mail, Lock, ArrowRight, ArrowLeft, ChevronRight,
-  AlertTriangle, Building2, KeyRound, Chrome
+  Shield, Eye, EyeOff, Mail, Lock, ArrowLeft,
+  AlertTriangle, Building2, KeyRound
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 
@@ -124,55 +123,11 @@ const styles = `
   .auth-orb { animation: authGlow 6s ease-in-out infinite; }
 `
 
-const ROLES = [
-  {
-    key: 'ANALYST',
-    label: 'Security Analyst',
-    sub: 'SOC Tier-1 · Live Threat Triage',
-    icon: Shield,
-    color: '#00F5FF',
-    bg: 'rgba(0,245,255,0.08)',
-    border: 'rgba(0,245,255,0.35)',
-    email: 'analyst@cybershield.demo',
-  },
-  {
-    key: 'INVESTIGATOR',
-    label: 'Forensic Investigator',
-    sub: 'Evidence Vault · Chain of Custody',
-    icon: Fingerprint,
-    color: '#00E676',
-    bg: 'rgba(0,230,118,0.08)',
-    border: 'rgba(0,230,118,0.35)',
-    email: 'investigator@cybershield.demo',
-  },
-  {
-    key: 'SYS_ADMIN',
-    label: 'System Administrator',
-    sub: 'Fleet Management · Policy Control',
-    icon: SlidersHorizontal,
-    color: '#FFB800',
-    bg: 'rgba(255,184,0,0.08)',
-    border: 'rgba(255,184,0,0.35)',
-    email: 'admin@cybershield.demo',
-  },
-  {
-    key: 'ORG_MANAGER',
-    label: 'Org Manager',
-    sub: 'Executive Reports · Compliance Audit',
-    icon: BarChart3,
-    color: '#C084FC',
-    bg: 'rgba(192,132,252,0.08)',
-    border: 'rgba(192,132,252,0.35)',
-    email: 'manager@cybershield.demo',
-  },
-]
-
 export default function LoginPage() {
   const { login } = useAuth()
   const navigate = useNavigate()
 
-  const [selectedRole, setSelectedRole] = useState('ANALYST')
-  const [email, setEmail] = useState('analyst@cybershield.demo')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPass, setShowPass] = useState(false)
   const [orgId, setOrgId] = useState('')
@@ -184,13 +139,6 @@ export default function LoginPage() {
     queryFn: () => authAPI.tenants().then(r => r.data),
   })
   const tenants = tenantsData?.results || tenantsData || []
-
-  const handleRoleSelect = (role) => {
-    setSelectedRole(role.key)
-    setEmail(role.email)
-    setPassword('')
-    setError('')
-  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -233,8 +181,6 @@ export default function LoginPage() {
       setLoading(false)
     }
   }
-
-  const activeRole = ROLES.find(r => r.key === selectedRole)
 
   return (
     <>
@@ -291,41 +237,13 @@ export default function LoginPage() {
           </div>
 
           {/* Headline */}
-          <div style={{ marginBottom: 32, position: 'relative' }}>
+          <div style={{ marginBottom: 32, position: 'relative', flex: 1 }}>
             <h1 style={{ fontSize: 28, fontWeight: 800, color: '#fff', lineHeight: 1.2, letterSpacing: '-0.02em', marginBottom: 10 }}>
               Secure Portal Access
             </h1>
             <p style={{ fontSize: 14, color: 'rgba(220,228,228,0.55)', lineHeight: 1.6 }}>
-              Select your role to access your dedicated workspace. Each role has purpose-built tools and permissions tailored to your function.
+              Sign in with your organization email and password to access your role-scoped workspace for triage, forensics, policy management, or compliance reporting.
             </p>
-          </div>
-
-          {/* Role Selector Cards */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, position: 'relative' }}>
-            {ROLES.map(role => {
-              const isActive = selectedRole === role.key
-              return (
-                <div
-                  key={role.key}
-                  className="role-card"
-                  onClick={() => handleRoleSelect(role)}
-                  style={{
-                    border: isActive ? `1px solid ${role.border}` : '1px solid rgba(255,255,255,0.07)',
-                    background: isActive ? role.bg : 'rgba(255,255,255,0.02)',
-                    boxShadow: isActive ? `0 0 20px ${role.color}15` : 'none',
-                  }}
-                >
-                  <div style={{ background: isActive ? `${role.color}18` : 'rgba(255,255,255,0.04)', border: `1px solid ${isActive ? role.border : 'rgba(255,255,255,0.06)'}`, borderRadius: 8, padding: 8, flexShrink: 0 }}>
-                    <role.icon size={18} style={{ color: isActive ? role.color : 'rgba(220,228,228,0.5)' }} />
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, color: isActive ? '#fff' : 'rgba(220,228,228,0.7)', marginBottom: 2 }}>{role.label}</div>
-                    <div className="mono" style={{ fontSize: 10, color: isActive ? role.color : 'rgba(220,228,228,0.35)', letterSpacing: '0.04em' }}>{role.sub}</div>
-                  </div>
-                  {isActive && <ChevronRight size={14} style={{ color: role.color, flexShrink: 0 }} />}
-                </div>
-              )
-            })}
           </div>
 
           {/* Bottom link */}
@@ -377,14 +295,6 @@ export default function LoginPage() {
             Back to Home
           </Link>
           <div style={{ width: '100%', maxWidth: 420 }}>
-
-            {/* Role active indicator */}
-            {activeRole && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 32, background: activeRole.bg, border: `1px solid ${activeRole.border}`, borderRadius: 8, padding: '10px 14px' }}>
-                <activeRole.icon size={16} style={{ color: activeRole.color }} />
-                <span className="mono" style={{ fontSize: 11, color: activeRole.color, letterSpacing: '0.06em' }}>{activeRole.label.toUpperCase()} WORKSPACE</span>
-              </div>
-            )}
 
             <h2 style={{ fontSize: 32, fontWeight: 800, color: '#fff', letterSpacing: '-0.02em', marginBottom: 6 }}>Welcome Back</h2>
             <p style={{ fontSize: 15, color: 'rgba(220,228,228,0.5)', marginBottom: 32 }}>Authenticate to your CyberShield workspace</p>

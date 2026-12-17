@@ -132,19 +132,23 @@ def create_seed_data() -> None:
     )
     print(f"  Tenant: {tenant.name} ({'created' if created else 'exists'})")
 
+    seed_password = os.environ.get("DEMO_SEED_PASSWORD", "").strip()
+    if not seed_password:
+        print("  [WARN] DEMO_SEED_PASSWORD is not set; skipping demo user creation.")
+        return
+
     # Create demo users for each role
     demo_users = [
-        {"email": "analyst@cybershield.demo",     "first_name": "Priya",   "last_name": "Menon",    "role": "ANALYST",      "password": "CyberShield@2024"},
-        {"email": "investigator@cybershield.demo","first_name": "Rahul",   "last_name": "Sharma",   "role": "INVESTIGATOR", "password": "CyberShield@2024"},
-        {"email": "admin@cybershield.demo",        "first_name": "Suresh",  "last_name": "Kumar",    "role": "SYS_ADMIN",    "password": "CyberShield@2024"},
-        {"email": "manager@cybershield.demo",      "first_name": "Anitha",  "last_name": "Varghese", "role": "ORG_MANAGER",  "password": "CyberShield@2024"},
-        {"email": "superadmin@cybershield.demo",   "first_name": "Albin",   "last_name": "Suresh",   "role": "SUPER_ADMIN",  "password": "CyberShield@2024"},
+        {"email": "analyst@cybershield.demo",     "first_name": "Priya",   "last_name": "Menon",    "role": "ANALYST"},
+        {"email": "investigator@cybershield.demo","first_name": "Rahul",   "last_name": "Sharma",   "role": "INVESTIGATOR"},
+        {"email": "admin@cybershield.demo",        "first_name": "Suresh",  "last_name": "Kumar",    "role": "SYS_ADMIN"},
+        {"email": "manager@cybershield.demo",      "first_name": "Anitha",  "last_name": "Varghese", "role": "ORG_MANAGER"},
+        {"email": "superadmin@cybershield.demo",   "first_name": "Albin",   "last_name": "Suresh",   "role": "SUPER_ADMIN"},
     ]
     for u in demo_users:
-        password = u.pop("password")
         user, created = User.objects.get_or_create(email=u["email"], defaults={**u, "tenant": tenant})
         if created:
-            user.set_password(password)
+            user.set_password(seed_password)
             user.save()
         print(f"  User: {user.email} [{user.role}] ({'created' if created else 'exists'})")
 
@@ -215,7 +219,7 @@ def create_seed_data() -> None:
         print(f"  [WARN] Failed to seed compliance reports: {e}")
 
     print("\n✅ Seed data created.")
-    print("   Login credentials (all use password: CyberShield@2024):")
+    print("   Login using the configured DEMO_SEED_PASSWORD for:")
     for u in demo_users:
         print(f"   {u['role']:<15} → {u['email']}")
 

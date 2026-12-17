@@ -9,6 +9,12 @@ BASE_URL = "https://cyber-shield-frontend-app.vercel.app"
 SCREENSHOT_DIR = os.path.abspath("tests/e2e/screenshots")
 
 def test_investigator_vault():
+    investigator_email = os.environ.get("DEMO_INVESTIGATOR_EMAIL", "").strip()
+    investigator_password = os.environ.get("DEMO_SEED_PASSWORD", "").strip()
+    if not investigator_email or not investigator_password:
+        print("[WARN] DEMO_INVESTIGATOR_EMAIL and DEMO_SEED_PASSWORD must be set; skipping.")
+        return
+
     opts = webdriver.ChromeOptions()
     opts.add_argument("--headless=new")
     opts.add_argument("--incognito")
@@ -25,23 +31,12 @@ def test_investigator_vault():
         driver.get(f"{BASE_URL}/login")
         time.sleep(1)
 
-        print("[2] Selecting 'Forensic Investigator' role card via JS click...")
-        investigator_card = wait.until(EC.presence_of_element_located(
-            (By.XPATH, "//div[contains(., 'Forensic Investigator') and contains(@class, 'role-card')]")
-        ))
-        driver.execute_script("arguments[0].click();", investigator_card)
-        time.sleep(1)
-
-        # Explicitly verify input fields
-        email_input = driver.find_element(By.CSS_SELECTOR, "input[type='email']")
-        email_val = email_input.get_attribute("value")
-        print(f"[*] Email field has: {email_val}")
-        if "investigator" not in email_val:
-            email_input.clear()
-            email_input.send_keys("investigator@cybershield.demo")
-            pwd_input = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
-            pwd_input.clear()
-            pwd_input.send_keys("CyberShield@2024")
+        email_input = wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "input[type='email']")))
+        email_input.clear()
+        email_input.send_keys(investigator_email)
+        pwd_input = driver.find_element(By.CSS_SELECTOR, "input[type='password']")
+        pwd_input.clear()
+        pwd_input.send_keys(investigator_password)
 
         print("[3] Clicking Sign In button...")
         submit_btn = wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, "button[type='submit']")))
