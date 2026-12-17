@@ -69,3 +69,12 @@ Ordered release procedure for merging Phase 2 into `main` without breaking live 
 - **2017 lab training data:** Models were trained on `CIC-IDS2017` and may experience domain shift on live enterprise traffic.
 - **Stage 2 defaults to `off`:** Hybrid CNN-BiLSTM ONNX inference stays disabled until explicitly switched to `shadow` or `active` within Render memory limits.
 - **No automatic Merkle sealing on Render free tier:** No background Celery beat/worker process runs continuously on free-tier web hosting, so `seal_merkle_batches` requires a scheduled job or external cron trigger.
+
+## How to Enable Periodic Merkle Sealing (Post-Release Only)
+
+> **Important:** Enable external cron scheduling **only after** the Phase 2 production release and migration checks are complete.
+
+1. Generate a long random `CRON_SECRET` and set it in your Render backend environment variables (empty/unset keeps `POST /api/forensics/merkle/seal-due/` disabled with `404`).
+2. Add GitHub Actions repository secrets `BACKEND_URL` (e.g. your production Render URL) and `CRON_SECRET` (matching Render).
+3. Copy `docs/cron/seal-due.example.yml` to `.github/workflows/seal-due.yml`, verify manually via `workflow_dispatch`, then uncomment the `schedule:` (`*/30 * * * *`) lines.
+4. **Alternative:** Instead of GitHub Actions, configure an external scheduler such as **cron-job.org** to send a `POST` request to `https://<backend-host>/api/forensics/merkle/seal-due/` with header `X-Cron-Secret: <your-secret>` and a 60–90s timeout.

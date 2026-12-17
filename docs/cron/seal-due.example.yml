@@ -1,0 +1,26 @@
+# Example GitHub Actions external cron workflow for Render free-tier deployments.
+# Kept under docs/ so it does NOT run automatically.
+# See docs/RELEASE_CHECKLIST.md ("How to enable periodic Merkle sealing") before enabling.
+
+name: Periodic Merkle Seal & OTS Upgrade
+
+on:
+  workflow_dispatch:
+  # Uncomment after production release to run every 30 minutes:
+  # schedule:
+  #   - cron: '*/30 * * * *'
+
+jobs:
+  seal-due-batches:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger POST /api/forensics/merkle/seal-due/
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl --fail --silent --show-error --max-time 90 \
+            -X POST "${BACKEND_URL%/}/api/forensics/merkle/seal-due/" \
+            -H "X-Cron-Secret: ${CRON_SECRET}" \
+            -H "Content-Type: application/json"
+          echo ""
