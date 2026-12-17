@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 from datetime import timedelta
 from typing import Any, Dict, List, Optional
 
@@ -491,3 +492,126 @@ def seal_all_tenants_merkle_batches(tenant_filter: Optional[str] = None) -> List
         if batch is not None:
             created.append(batch)
     return created
+
+
+def _int_setting_or_env(name: str, default: int, minimum: int = 1) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        try:
+            from django.conf import settings as django_settings
+            if django_settings.configured:
+                val = getattr(django_settings, name, None)
+                if val is not None and str(val).strip() != "":
+                    raw = str(val).strip()
+        except Exception:
+            raw = ""
+    if not raw:
+        return default
+    try:
+        return max(minimum, int(raw))
+    except ValueError:
+        return default
+
+
+def seal_due_batches(
+    min_events: Optional[int] = None,
+    max_age_minutes: Optional[int] = None,
+    tenant_filter: Optional[str] = None,
+    anchorer=None,
+) -> Dict[str, int]:
+    """
+    For each tenant with sealed unbatched NetworkEvents, seal a MerkleBatch only when:
+      - contiguous unbatched count >= MERKLE_MIN_BATCH_EVENTS (default 10), OR
+      - oldest contiguous unbatched event (by ingested_at) is older than MERKLE_MAX_AGE_MINUTES (default 60).
+    After sealing, runs upgrade_pending_batches() for pending OpenTimestamps anchors.
+    Returns counts only (never event contents or secrets).
+    """
+    from datetime import timedelta
+    from authentication.models import Tenant
+    from ingestion.models import NetworkEvent
+
+    threshold_count = (
+        max(1, int(min_events))
+        if min_events is not None
+        else _int_setting_or_env("MERKLE_MIN_BATCH_EVENTS", 10, minimum=1)
+    )
+    threshold_minutes = (
+        max(1, int(max_age_minutes))
+        if max_age_minutes is not None
+        else _int_setting_or_env("MERKLE_MAX_AGE_MINUTES", 60, minimum=1)
+    )
+    cutoff = timezone.now() - timedelta(minutes=threshold_minutes)
+    active_anchorer = anchorer or get_anchorer()
+
+    qs = Tenant.objects.all().order_by("id")
+    if tenant_filter:
+        import uuid as _uuid
+        try:
+            _uuid.UUID(str(tenant_filter))
+            qs = qs.filter(models.Q(id=tenant_filter) | models.Q(slug=tenant_filter))
+        except ValueError:
+            qs = qs.filter(slug=tenant_filter)
+
+    tenants_checked = 0
+    batches_sealed = 0
+    batches_upgraded = 0
+    errors = 0
+
+    for tenant in qs:
+        tenants_checked += 1
+        try:
+            last_batch = (
+                MerkleBatch.objects.filter(tenant=tenant)
+                .order_by("-batch_seq")
+                .first()
+            )
+            after_seq = last_batch.last_chain_seq if last_batch else 0
+            pending_rows = list(
+                NetworkEvent.objects.filter(
+                    tenant=tenant,
+                    chain_seq__isnull=False,
+                    chain_seq__gt=after_seq,
+                )
+                .exclude(log_hash="")
+                .order_by("chain_seq")
+                .values("chain_seq", "ingested_at")
+            )
+            if not pending_rows:
+                continue
+
+            expected_seq = after_seq + 1
+            contiguous_rows = []
+            for row in pending_rows:
+                if int(row["chain_seq"]) != expected_seq:
+                    break
+                contiguous_rows.append(row)
+                expected_seq += 1
+
+            if not contiguous_rows:
+                continue
+
+            oldest_ingested = min(r["ingested_at"] for r in contiguous_rows if r.get("ingested_at") is not None)
+            count_due = len(contiguous_rows) >= threshold_count
+            age_due = oldest_ingested <= cutoff
+            if not (count_due or age_due):
+                continue
+
+            batch = seal_tenant_merkle_batch(tenant.id, anchorer=active_anchorer)
+            if batch is not None:
+                batches_sealed += 1
+        except Exception as exc:
+            errors += 1
+            logger.warning(f"[Merkle] seal_due_batches error for tenant {tenant.id}: {exc}")
+
+    try:
+        batches_upgraded = upgrade_pending_batches(tenant_filter=tenant_filter, anchorer=active_anchorer)
+    except Exception as exc:
+        errors += 1
+        logger.warning(f"[Merkle] upgrade_pending_batches error: {exc}")
+
+    return {
+        "tenants_checked": tenants_checked,
+        "batches_sealed": batches_sealed,
+        "batches_upgraded": batches_upgraded,
+        "errors": errors,
+    }
