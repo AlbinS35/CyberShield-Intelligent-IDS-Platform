@@ -575,3 +575,156 @@ class MerkleProofAPITest(TestCase):
             client_a.get(f"/api/forensics/events/{self.unbatched.id}/merkle-proof/").status_code,
             404,
         )
+
+
+class SealSchedulerTask3Test(TestCase):
+    """Tasks 1-3: seal_due_batches thresholds, idempotency, gap guard, isolation, and CRON_SECRET endpoint."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.t1 = Tenant.objects.create(name="Sched Org 1", slug="sched-org-1")
+        self.t2 = Tenant.objects.create(name="Sched Org 2", slug="sched-org-2")
+
+    @staticmethod
+    def _make_chained(tenant, seqs, prefix="a"):
+        rows = []
+        for s in seqs:
+            ev = NetworkEvent.objects.create(
+                tenant=tenant,
+                source_ip="10.0.0.1",
+                destination_ip="10.0.0.2",
+                raw_data={"secret_marker": f"evt-{prefix}-{s}"},
+                log_hash=f"{prefix}{s:063x}"[:64],
+                chain_seq=s,
+            )
+            rows.append(ev)
+        return rows
+
+    def test_count_threshold_below_above_idempotent_and_counts_only_output(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from forensics.models import MerkleBatch
+
+        # 5 fresh events (< 10 threshold, < 60 min): nothing sealed
+        self._make_chained(self.t1, range(1, 6), prefix="1")
+        out_low = StringIO()
+        call_command("seal_due_batches", stdout=out_low)
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t1).count(), 0)
+        self.assertIn("batches_sealed=0", out_low.getvalue())
+        self.assertNotIn("secret_marker", out_low.getvalue())
+
+        # Add 5 more (10 total >= 10 threshold): seals 1 batch
+        self._make_chained(self.t1, range(6, 11), prefix="1")
+        out_seal = StringIO()
+        call_command("seal_due_batches", stdout=out_seal)
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t1).count(), 1)
+        b = MerkleBatch.objects.get(tenant=self.t1)
+        self.assertEqual((b.first_chain_seq, b.last_chain_seq, b.leaf_count), (1, 10, 10))
+        self.assertIn("batches_sealed=1", out_seal.getvalue())
+        self.assertNotIn("secret_marker", out_seal.getvalue())
+
+        # Idempotent immediate second run seals nothing new
+        out_idem = StringIO()
+        call_command("seal_due_batches", stdout=out_idem)
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t1).count(), 1)
+        self.assertIn("batches_sealed=0", out_idem.getvalue())
+
+    def test_age_threshold_seals_and_upgrades_with_mocked_anchorer(self):
+        from datetime import timedelta
+        from io import StringIO
+        from unittest.mock import MagicMock, patch
+        from django.core.management import call_command
+        from django.utils import timezone
+        from forensics.anchoring import AnchorResult
+        from forensics.models import MerkleBatch
+
+        ev = self._make_chained(self.t1, [1, 2], prefix="2")
+        NetworkEvent.objects.filter(id__in=[e.id for e in ev]).update(
+            ingested_at=timezone.now() - timedelta(minutes=90)
+        )
+
+        mock_anchorer = MagicMock()
+        mock_anchorer.anchor_type = "opentimestamps"
+        mock_anchorer.anchor.return_value = AnchorResult(
+            anchor_type="opentimestamps",
+            anchor_status="PENDING",
+            anchor_proof='{"calendar":"mock","ots_b64":"AA=="}',
+        )
+        mock_anchorer.upgrade.side_effect = [
+            None,
+            AnchorResult(
+                anchor_type="opentimestamps",
+                anchor_status="CONFIRMED",
+                anchor_proof='{"calendar":"mock","ots_b64":"AQ=="}',
+            ),
+        ]
+
+        with patch("forensics.services.get_anchorer", return_value=mock_anchorer):
+            out1 = StringIO()
+            call_command("seal_due_batches", stdout=out1)
+            self.assertIn("batches_sealed=1", out1.getvalue())
+            self.assertIn("batches_upgraded=0", out1.getvalue())
+            batch = MerkleBatch.objects.get(tenant=self.t1)
+            self.assertEqual(batch.leaf_count, 2)
+            self.assertEqual(batch.anchor_status, MerkleBatch.AnchorStatus.PENDING)
+
+            out2 = StringIO()
+            call_command("seal_due_batches", stdout=out2)
+            self.assertIn("batches_sealed=0", out2.getvalue())
+            self.assertIn("batches_upgraded=1", out2.getvalue())
+            batch.refresh_from_db()
+            self.assertEqual(batch.anchor_status, MerkleBatch.AnchorStatus.CONFIRMED)
+
+    def test_gap_guard_and_tenant_isolation(self):
+        from forensics.models import MerkleBatch
+        from forensics.services import seal_due_batches
+
+        # t1 has gap at seq=1 (events 2..13 -> >= 10 events but missing seq=1); t2 has valid 1..11
+        self._make_chained(self.t1, range(2, 14), prefix="3")
+        t2_events = self._make_chained(self.t2, range(1, 12), prefix="4")
+
+        counts = seal_due_batches()
+        self.assertEqual(counts["batches_sealed"], 1)
+        self.assertEqual(MerkleBatch.objects.filter(tenant=self.t1).count(), 0)
+        b2 = MerkleBatch.objects.get(tenant=self.t2)
+        self.assertEqual((b2.first_chain_seq, b2.last_chain_seq, b2.leaf_count), (1, len(t2_events), 11))
+
+    def test_http_cron_endpoint_auth_throttle_and_counts_only(self):
+        import os
+        from unittest.mock import patch
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        url = "/api/forensics/merkle/seal-due/"
+        self._make_chained(self.t1, range(1, 11), prefix="5")
+
+        # 1. CRON_SECRET unset -> 404
+        clean_env = {k: v for k, v in os.environ.items() if k != "CRON_SECRET"}
+        with patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(client.post(url).status_code, 404)
+
+        # 2. CRON_SECRET set -> wrong/missing header returns 403 without leaking value
+        cron_val = "TestCronSecret!XYZ"
+        with patch.dict(os.environ, {"CRON_SECRET": cron_val}):
+            r_missing = client.post(url)
+            self.assertEqual(r_missing.status_code, 403)
+            self.assertNotIn(cron_val, str(r_missing.data))
+
+            r_wrong = client.post(url, HTTP_X_CRON_SECRET="wrong-secret")
+            self.assertEqual(r_wrong.status_code, 403)
+            self.assertNotIn(cron_val, str(r_wrong.data))
+
+            # 3. Valid X-Cron-Secret -> 200 with strictly count keys
+            r_ok = client.post(url, HTTP_X_CRON_SECRET=cron_val)
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(
+                set(r_ok.data.keys()),
+                {"tenants_checked", "batches_sealed", "batches_upgraded", "errors"},
+            )
+            self.assertEqual(r_ok.data["batches_sealed"], 1)
+
+            # 4. Immediate repeat within 60s -> 429
+            r_429 = client.post(url, HTTP_X_CRON_SECRET=cron_val)
+            self.assertEqual(r_429.status_code, 429)
