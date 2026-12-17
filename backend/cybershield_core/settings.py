@@ -32,6 +32,7 @@ _raw_debug = config("DJANGO_DEBUG", default=None)
 if _raw_debug is None:
     _raw_debug = config("DEBUG", default="False")
 DEBUG = _parse_bool_env(_raw_debug, default=False)
+ENABLE_SEED_ENDPOINT = _parse_bool_env(config("ENABLE_SEED_ENDPOINT", default="False"), default=False)
 
 # Accept ALLOWED_HOSTS as either space-separated or comma-separated in .env
 _raw_allowed_hosts = config("ALLOWED_HOSTS", default="").strip()

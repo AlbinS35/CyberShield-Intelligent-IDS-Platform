@@ -221,15 +221,17 @@ class RBACPermissionTest(TestCase):
             self.assertNotIn("wazuh_manager_url", item)
             self.assertNotIn("contact_email", item)
 
-    def test_seed_endpoint_blocked_in_production_and_requires_super_admin(self):
-        """POST /api/seed/ must be rejected when DEBUG=False or without SUPER_ADMIN."""
+    def test_seed_endpoint_blocked_when_flag_disabled_even_in_debug(self):
+        """POST /api/seed/ must return 404 unless ENABLE_SEED_ENDPOINT=True, independent of DEBUG."""
         from django.test import override_settings
 
-        with override_settings(DEBUG=False):
-            resp = self.client.post("/api/seed/")
-            self.assertEqual(resp.status_code, status.HTTP_403_FORBIDDEN)
+        with override_settings(ENABLE_SEED_ENDPOINT=False, DEBUG=False):
+            self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
 
-        with override_settings(DEBUG=True):
+        with override_settings(ENABLE_SEED_ENDPOINT=False, DEBUG=True):
+            self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
+
+        with override_settings(ENABLE_SEED_ENDPOINT=True, DEBUG=True):
             self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_401_UNAUTHORIZED)
             self.client.force_authenticate(user=self.analyst)
             self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
@@ -398,3 +400,41 @@ class SeedCredentialsSafetyTest(TestCase):
             admin_user.refresh_from_db()
             self.assertTrue(admin_user.check_password(pw_rotated))
             self.assertFalse(admin_user.check_password(pw_initial))
+
+
+class SeedEndpointHardeningTest(TestCase):
+    """Task 4: /api/seed/ requires ENABLE_SEED_ENDPOINT=True and SUPER_ADMIN, returning 404 when off."""
+
+    def setUp(self):
+        self.client = APIClient()
+        self.tenant = make_tenant(name="Seed Guard Org", slug="seed-guard")
+        self.analyst = make_user(self.tenant, email="seed_ana@test.org", role=User.Role.ANALYST)
+        self.sys_admin = make_user(self.tenant, email="seed_adm@test.org", role=User.Role.SYS_ADMIN)
+        self.super_admin = make_user(self.tenant, email="seed_sa@test.org", role=User.Role.SUPER_ADMIN)
+
+    def test_seed_endpoint_returns_404_when_flag_off_regardless_of_debug(self):
+        from django.test import override_settings
+
+        for dbg in (False, True):
+            with override_settings(ENABLE_SEED_ENDPOINT=False, DEBUG=dbg):
+                self.client.force_authenticate(user=None)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
+                self.client.force_authenticate(user=self.super_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_seed_endpoint_requires_super_admin_when_flag_on(self):
+        import os
+        from unittest.mock import patch
+        from django.test import override_settings
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "DEMO_SEED_PASSWORD"}
+        for dbg in (False, True):
+            with override_settings(ENABLE_SEED_ENDPOINT=True, DEBUG=dbg), patch.dict(os.environ, clean_env, clear=True):
+                self.client.force_authenticate(user=None)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_401_UNAUTHORIZED)
+                self.client.force_authenticate(user=self.analyst)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
+                self.client.force_authenticate(user=self.sys_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_403_FORBIDDEN)
+                self.client.force_authenticate(user=self.super_admin)
+                self.assertEqual(self.client.post("/api/seed/").status_code, status.HTTP_200_OK)

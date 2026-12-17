@@ -115,12 +115,12 @@ class HealthDetailView(APIView):
 
 
 class TriggerSeedView(APIView):
-    """Restricted seed helper: POST only, disabled when DEBUG=False, SUPER_ADMIN only."""
+    """Restricted seed helper: POST only, returns 404 unless ENABLE_SEED_ENDPOINT=True, SUPER_ADMIN only."""
     permission_classes = [permissions.IsAuthenticated, IsSuperAdmin]
 
     def dispatch(self, request, *args, **kwargs):
-        if not settings.DEBUG:
-            return HttpResponse("Seed endpoint is disabled in production.", status=403)
+        if not getattr(settings, "ENABLE_SEED_ENDPOINT", False):
+            return HttpResponse("Not found.", status=404)
         return super().dispatch(request, *args, **kwargs)
 
     def post(self, request):
