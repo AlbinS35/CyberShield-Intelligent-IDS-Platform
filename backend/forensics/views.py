@@ -499,22 +499,32 @@ class SealDueMerkleBatchesView(APIView):
         ):
             return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
 
-        # At most 1 successful run per 60s (LocMemCache or ResilientRedisCache fallback)
+        # Atomic lock before running so concurrent cron triggers cannot both enter
+        added_lock = False
         try:
-            if cache.get(_SEAL_DUE_THROTTLE_KEY):
+            acquired = cache.add(
+                _SEAL_DUE_THROTTLE_KEY,
+                "1",
+                timeout=_SEAL_DUE_THROTTLE_SECONDS,
+            )
+            if not acquired:
                 return Response(
                     {"detail": "Rate limit exceeded."},
                     status=status.HTTP_429_TOO_MANY_REQUESTS,
                 )
+            added_lock = True
         except Exception:
             pass
-
-        counts = seal_due_batches()
 
         try:
-            cache.set(_SEAL_DUE_THROTTLE_KEY, "1", timeout=_SEAL_DUE_THROTTLE_SECONDS)
+            counts = seal_due_batches()
         except Exception:
-            pass
+            if added_lock:
+                try:
+                    cache.delete(_SEAL_DUE_THROTTLE_KEY)
+                except Exception:
+                    pass
+            raise
 
         logging.getLogger("cybershield.forensics.cron").info(
             "merkle.seal_due: tenants_checked=%d batches_sealed=%d batches_upgraded=%d errors=%d",

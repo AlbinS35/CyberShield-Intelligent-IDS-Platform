@@ -728,3 +728,23 @@ class SealSchedulerTask3Test(TestCase):
             # 4. Immediate repeat within 60s -> 429
             r_429 = client.post(url, HTTP_X_CRON_SECRET=cron_val)
             self.assertEqual(r_429.status_code, 429)
+
+            # 5. Atomic cache.add contention: loser gets 429 without invoking seal_due_batches;
+            #    error releases lock so subsequent call can proceed.
+            from django.core.cache import cache
+
+            cache.delete("cybershield:merkle:seal_due:throttle")
+            with patch(
+                "forensics.services.seal_due_batches",
+                return_value={"tenants_checked": 0, "batches_sealed": 0, "batches_upgraded": 0, "errors": 0},
+            ) as mock_seal, patch.object(cache, "add", side_effect=[True, False]) as mock_add:
+                self.assertEqual(client.post(url, HTTP_X_CRON_SECRET=cron_val).status_code, 200)
+                self.assertEqual(client.post(url, HTTP_X_CRON_SECRET=cron_val).status_code, 429)
+                self.assertEqual(mock_seal.call_count, 1)
+                self.assertEqual(mock_add.call_count, 2)
+
+            cache.delete("cybershield:merkle:seal_due:throttle")
+            with patch("forensics.services.seal_due_batches", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    client.post(url, HTTP_X_CRON_SECRET=cron_val)
+            self.assertIsNone(cache.get("cybershield:merkle:seal_due:throttle"))
