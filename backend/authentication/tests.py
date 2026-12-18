@@ -754,3 +754,30 @@ class PasswordResetOTPTests(TestCase):
             self.assertEqual(r.status_code, status.HTTP_200_OK)
         r_email_429, _ = self._request_capturing_otp(self.user.email, "198.51.100.99")
         self.assertEqual(r_email_429.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+    def test_password_reset_blacklists_existing_refresh_token(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        refresh = RefreshToken.for_user(self.user)
+        old_refresh = str(refresh)
+
+        _, otp = self._request_capturing_otp(self.user.email, "198.51.100.40")
+        self.assertIsNotNone(otp)
+        r_confirm = self.client.post(
+            self.confirm_url,
+            {
+                "email": self.user.email,
+                "otp": otp,
+                "new_password": "RotatedStrongPassword!2026",
+            },
+            format="json",
+        )
+        self.assertEqual(r_confirm.status_code, status.HTTP_200_OK)
+
+        # Old refresh token issued prior to reset must be rejected after blacklisting
+        r_refresh = self.client.post(
+            "/api/auth/refresh/",
+            {"refresh": old_refresh},
+            format="json",
+        )
+        self.assertEqual(r_refresh.status_code, status.HTTP_401_UNAUTHORIZED)
