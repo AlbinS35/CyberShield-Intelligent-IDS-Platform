@@ -241,12 +241,18 @@ class IntrusionClassifier:
         if not manifest_path.is_absolute():
             manifest_path = MODEL_DIR / manifest_path
 
+        import sklearn
+
+        runtime_sklearn_version = str(getattr(sklearn, "__version__", "") or "")
+        trained_sklearn_version = None
         hash_ok = False
         manifest_version = self._model_version if self.is_loaded else None
         try:
             if manifest_path.exists():
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 manifest_version = str(manifest.get("version") or manifest_version or "")
+                raw_sk = manifest.get("sklearn_version")
+                trained_sklearn_version = str(raw_sk).strip() if raw_sk else None
                 model_file = manifest.get("model_file")
                 if model_file:
                     self._verify_artifact(MODEL_DIR / model_file, manifest.get("model_sha256"), "model")
@@ -265,11 +271,17 @@ class IntrusionClassifier:
 
         from .stage2 import get_stage2_health_status
 
+        sklearn_version_match = bool(
+            trained_sklearn_version and runtime_sklearn_version == trained_sklearn_version
+        )
         return {
             "loaded": bool(self.is_loaded),
             "manifest": spec,
             "version": self._model_version if self.is_loaded else manifest_version,
             "hash_ok": bool(hash_ok),
+            "runtime_sklearn_version": runtime_sklearn_version,
+            "trained_sklearn_version": trained_sklearn_version,
+            "sklearn_version_match": sklearn_version_match,
             "stage2": get_stage2_health_status(),
         }
 

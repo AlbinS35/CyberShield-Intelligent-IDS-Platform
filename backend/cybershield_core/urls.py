@@ -110,6 +110,9 @@ class HealthDetailView(APIView):
                 "cache": cache_status,
                 "model": model_status,
                 "version": model_status.get("version"),
+                "runtime_sklearn_version": model_status.get("runtime_sklearn_version"),
+                "trained_sklearn_version": model_status.get("trained_sklearn_version"),
+                "sklearn_version_match": bool(model_status.get("sklearn_version_match")),
             }
         )
 

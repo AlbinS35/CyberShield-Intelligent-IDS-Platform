@@ -2779,6 +2779,18 @@ class ContainmentModeHealthTask2Test(TestCase):
         self.assertIn("status", hd_json["cache"])
         self.assertIn("version", hd_json)
         self.assertIn("stage2", hd_json["model"])
+        import sklearn
+        from unittest.mock import patch
+
+        self.assertEqual(hd_json["runtime_sklearn_version"], sklearn.__version__)
+        self.assertEqual(hd_json["trained_sklearn_version"], "1.9.0")
+        self.assertTrue(hd_json["sklearn_version_match"])
+        with patch.object(sklearn, "__version__", "0.0.0-mismatch"):
+            mm_json = self.client.get("/api/health/detail/").json()
+            self.assertEqual(mm_json["runtime_sklearn_version"], "0.0.0-mismatch")
+            self.assertEqual(mm_json["trained_sklearn_version"], "1.9.0")
+            self.assertFalse(mm_json["sklearn_version_match"])
+            self.assertEqual(set(self.client.get("/api/health/").json().keys()), {"status"})
         self.client.force_authenticate(user=None)
 
         # Role gating: unauthenticated & ANALYST denied; ORG_MANAGER & SYS_ADMIN allowed
