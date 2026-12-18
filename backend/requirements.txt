@@ -34,7 +34,7 @@ cryptography==42.*
 argon2-cffi==25.1.*
 
 # ─── Machine Learning ─────────────────────────────────────
-scikit-learn==1.9.*        # Matched to Python 3.12 + local training artifact
+scikit-learn==1.9.0        # Pinned to exact Python 3.12 + training artifact version
 numpy==2.5.*
 scipy==1.18.*
 pandas==2.3.*

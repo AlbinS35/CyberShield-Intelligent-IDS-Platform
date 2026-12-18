@@ -3,6 +3,7 @@
   "dataset": "CIC-IDS2017",
   "taxonomy": "cic7",
   "training_date": "2026-12-10",
+  "sklearn_version": "1.9.0",
   "n_estimators": 50,
   "model_file": "suricata16_rf_model.pkl",
   "model_sha256": "a3ccefa61c96c57d60b49becb8fb70bb3bd7d701a0965331b9ef1708bcd42b17",
