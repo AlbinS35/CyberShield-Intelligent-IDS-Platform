@@ -539,3 +539,218 @@ class PostDeployCheckScriptTest(TestCase):
         self.assertIn("[FAIL] GET /api/health/", buf_fail.getvalue())
         self.assertIn("[FAIL] GET /api/auth/debug-ip/", buf_fail.getvalue())
         self.assertIn("[FAIL] Response headers free of 'password'", buf_fail.getvalue())
+
+
+class EmailServiceTests(TestCase):
+    """Task 2: HTTPS email_service (brevo mocked requests.post & console logging safety)."""
+
+    def test_brevo_success_failure_timeout_and_no_secret_or_otp_in_logs(self):
+        import os
+        from unittest.mock import MagicMock, patch
+        import requests
+        from authentication.email_service import send_email
+
+        fake_key = "brevo-test-key-never-log"
+        secret_otp = "482913"
+        env = {
+            "EMAIL_PROVIDER": "brevo",
+            "BREVO_API_KEY": fake_key,
+            "EMAIL_FROM_ADDRESS": "sec@example.org",
+            "EMAIL_FROM_NAME": "CyberShield",
+        }
+
+        ok_resp = MagicMock(status_code=201)
+        with patch.dict(os.environ, env), patch("authentication.email_service.requests.post", return_value=ok_resp) as mock_post:
+            with self.assertLogs("cybershield.auth.email", level="INFO") as logs_ok:
+                self.assertTrue(send_email("u@example.org", "Reset Code", f"Code: {secret_otp}"))
+        mock_post.assert_called_once()
+        _, kwargs = mock_post.call_args
+        self.assertEqual(kwargs["headers"]["api-key"], fake_key)
+        self.assertEqual(kwargs["timeout"], 10)
+        self.assertNotIn(fake_key, "\n".join(logs_ok.output))
+        self.assertNotIn(secret_otp, "\n".join(logs_ok.output))
+
+        fail_resp = MagicMock(status_code=401)
+        with patch.dict(os.environ, env), patch("authentication.email_service.requests.post", return_value=fail_resp):
+            with self.assertLogs("cybershield.auth.email", level="INFO") as logs_fail:
+                self.assertFalse(send_email("u@example.org", "Reset Code", f"Code: {secret_otp}"))
+        self.assertNotIn(fake_key, "\n".join(logs_fail.output))
+        self.assertNotIn(secret_otp, "\n".join(logs_fail.output))
+
+        with patch.dict(os.environ, env), patch(
+            "authentication.email_service.requests.post",
+            side_effect=requests.Timeout("timed out"),
+        ):
+            with self.assertLogs("cybershield.auth.email", level="INFO") as logs_to:
+                self.assertFalse(send_email("u@example.org", "Reset Code", f"Code: {secret_otp}"))
+        self.assertNotIn(fake_key, "\n".join(logs_to.output))
+        self.assertNotIn(secret_otp, "\n".join(logs_to.output))
+
+        # Console provider logs only recipient & subject, never body/OTP
+        from django.test import override_settings
+
+        with patch.dict(os.environ, {"EMAIL_PROVIDER": "console"}), override_settings(DEBUG=False):
+            with self.assertLogs("cybershield.auth.email", level="INFO") as logs_con:
+                self.assertTrue(send_email("u@example.org", "Reset Code", f"Code: {secret_otp}"))
+        self.assertNotIn(secret_otp, "\n".join(logs_con.output))
+
+
+class PasswordResetOTPTests(TestCase):
+    """Task 3 & 5: OTP generation, hashing, expiry, single-use, lockout, throttling, and demo refusal."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client = APIClient()
+        self.tenant = make_tenant(name="Reset Org", slug="reset-org")
+        self.user = make_user(
+            self.tenant,
+            email="operator@firm.example.com",
+            role=User.Role.ANALYST,
+        )
+        self.demo_user = make_user(
+            self.tenant,
+            email="analyst@cybershield.demo",
+            role=User.Role.ANALYST,
+        )
+        self.req_url = "/api/auth/password-reset/request/"
+        self.confirm_url = "/api/auth/password-reset/confirm/"
+
+    def tearDown(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def _request_capturing_otp(self, email, remote_addr="198.51.100.10"):
+        import re
+        from unittest.mock import patch
+
+        captured = []
+
+        def fake_send(to, subject, text):
+            m = re.search(r"\b(\d{6})\b", text)
+            if m:
+                captured.append(m.group(1))
+            return True
+
+        with patch("authentication.views.send_email", side_effect=fake_send):
+            resp = self.client.post(
+                self.req_url,
+                {"email": email},
+                format="json",
+                REMOTE_ADDR=remote_addr,
+            )
+        return resp, (captured[0] if captured else None)
+
+    def test_generic_response_hashed_storage_and_single_use_reset(self):
+        from authentication.models import PasswordResetOTP
+
+        r_unknown, otp_u = self._request_capturing_otp("nobody@firm.example.com", "198.51.100.1")
+        r_known, otp = self._request_capturing_otp(self.user.email, "198.51.100.2")
+
+        self.assertEqual(r_unknown.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_known.status_code, status.HTTP_200_OK)
+        self.assertEqual(r_unknown.data, r_known.data)
+        self.assertIsNone(otp_u)
+        self.assertIsNotNone(otp)
+        self.assertEqual(len(otp), 6)
+
+        record = PasswordResetOTP.objects.get(user=self.user)
+        self.assertNotEqual(record.otp_hash, otp)
+        self.assertNotIn(otp, record.otp_hash)
+
+        # Password validators enforced (numeric-only / <10 chars rejected with 400)
+        r_weak = self.client.post(
+            self.confirm_url,
+            {"email": self.user.email, "otp": otp, "new_password": "short"},
+            format="json",
+        )
+        self.assertEqual(r_weak.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("new_password", r_weak.data)
+
+        # Valid strong password resets and marks OTP used
+        new_pw = "CorrectHorseBattery!2026"
+        r_ok = self.client.post(
+            self.confirm_url,
+            {"email": self.user.email, "otp": otp, "new_password": new_pw},
+            format="json",
+        )
+        self.assertEqual(r_ok.status_code, status.HTTP_200_OK)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(new_pw))
+
+        # Single use: replay of exact same OTP fails cleanly
+        r_replay = self.client.post(
+            self.confirm_url,
+            {"email": self.user.email, "otp": otp, "new_password": "AnotherStrongPass!2026"},
+            format="json",
+        )
+        self.assertEqual(r_replay.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_expiry_wrong_otp_and_five_attempt_lockout(self):
+        from datetime import timedelta
+        from authentication.models import PasswordResetOTP
+
+        _, otp1 = self._request_capturing_otp(self.user.email, "198.51.100.3")
+        record1 = PasswordResetOTP.objects.get(user=self.user, is_invalidated=False)
+        record1.expires_at = record1.created_at - timedelta(minutes=1)
+        record1.save(update_fields=["expires_at"])
+
+        r_exp = self.client.post(
+            self.confirm_url,
+            {"email": self.user.email, "otp": otp1, "new_password": "ValidStrongPass!2026"},
+            format="json",
+        )
+        self.assertEqual(r_exp.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # Request fresh OTP (invalidates old), send 5 wrong guesses -> locked even for real OTP
+        _, otp2 = self._request_capturing_otp(self.user.email, "198.51.100.4")
+        wrong = "000000" if otp2 != "000000" else "999999"
+        for _ in range(5):
+            r_bad = self.client.post(
+                self.confirm_url,
+                {"email": self.user.email, "otp": wrong, "new_password": "ValidStrongPass!2026"},
+                format="json",
+            )
+            self.assertEqual(r_bad.status_code, status.HTTP_400_BAD_REQUEST)
+
+        r_locked = self.client.post(
+            self.confirm_url,
+            {"email": self.user.email, "otp": otp2, "new_password": "ValidStrongPass!2026"},
+            format="json",
+        )
+        self.assertEqual(r_locked.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_demo_domain_refused_and_throttles_enforce_429(self):
+        from django.core.cache import cache
+        from authentication.models import PasswordResetOTP
+
+        r_demo, otp_demo = self._request_capturing_otp(self.demo_user.email, "198.51.100.5")
+        self.assertEqual(r_demo.status_code, status.HTTP_200_OK)
+        self.assertIsNone(otp_demo)
+        self.assertEqual(PasswordResetOTP.objects.filter(user=self.demo_user).count(), 0)
+        self.assertEqual(
+            self.client.post(
+                self.confirm_url,
+                {"email": self.demo_user.email, "otp": "123456", "new_password": "ValidStrongPass!2026"},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Per-IP limit: 3 allowed, 4th blocked with 429 even across distinct emails
+        cache.clear()
+        for i in range(3):
+            r, _ = self._request_capturing_otp(f"u{i}@firm.example.com", "198.51.100.20")
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+        r_ip_429, _ = self._request_capturing_otp("u3@firm.example.com", "198.51.100.20")
+        self.assertEqual(r_ip_429.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+
+        # Per-email limit: 3 allowed across rotated IPs, 4th blocked with 429
+        cache.clear()
+        for i in range(3):
+            r, _ = self._request_capturing_otp(self.user.email, f"198.51.100.{30 + i}")
+            self.assertEqual(r.status_code, status.HTTP_200_OK)
+        r_email_429, _ = self._request_capturing_otp(self.user.email, "198.51.100.99")
+        self.assertEqual(r_email_429.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
