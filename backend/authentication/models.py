@@ -10,7 +10,10 @@ Roles:
     SUPER_ADMIN       → Platform-level superuser
 """
 
+import hashlib
+import hmac
 import uuid
+from django.conf import settings
 from django.db import models
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager, PermissionsMixin
 from django.utils import timezone
@@ -133,3 +136,46 @@ class User(AbstractBaseUser, PermissionsMixin):
     @property
     def is_org_manager(self):
         return self.role == self.Role.ORG_MANAGER
+
+
+class PasswordResetOTP(models.Model):
+    """
+    Short-lived, single-use, salted-HMAC-hashed 6-digit password reset OTP.
+    Plaintext OTP values are never persisted.
+    """
+
+    MAX_ATTEMPTS = 5
+    EXPIRY_MINUTES = 10
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="password_reset_otps",
+    )
+    otp_hash = models.CharField(max_length=128)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    is_used = models.BooleanField(default=False)
+    is_invalidated = models.BooleanField(default=False)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "cs_password_reset_otps"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["user", "is_used", "is_invalidated", "-created_at"]),
+        ]
+
+    @staticmethod
+    def compute_hash(record_id, user_id, otp: str) -> str:
+        """Return salted HMAC-SHA256 hex digest bound to record_id, user_id, and SECRET_KEY."""
+        secret = str(settings.SECRET_KEY).encode("utf-8")
+        msg = f"{record_id}:{user_id}:{otp}".encode("utf-8")
+        return hmac.new(secret, msg, hashlib.sha256).hexdigest()
+
+    def verify_otp(self, otp: str) -> bool:
+        """Constant-time verification against stored HMAC hash."""
+        candidate = self.compute_hash(self.id, self.user_id, str(otp or "").strip())
+        return hmac.compare_digest(self.otp_hash, candidate)

@@ -331,70 +331,168 @@ class CookieTokenBlacklistView(TokenBlacklistView):
 
 
 
-from django.contrib.auth.tokens import default_token_generator
-from django.utils.http import urlsafe_base64_encode, urlsafe_base64_decode
-from django.utils.encoding import force_bytes, force_str
-from django.core.mail import send_mail
+from datetime import timedelta
+import logging
+import secrets
+import uuid
+
 from django.conf import settings
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from cybershield_core.throttles import PasswordResetEmailThrottle, PasswordResetIPThrottle
+from .email_service import send_email
+from .models import PasswordResetOTP
 from .serializers import PasswordResetRequestSerializer, PasswordResetConfirmSerializer
+
+_GENERIC_RESET_MESSAGE = (
+    "If an active eligible account matches that email, a 6-digit verification code has been sent."
+)
+_INVALID_OTP_MESSAGE = "Invalid or expired verification code."
+_DEMO_EMAIL_SUFFIX = "@cybershield.demo"
+_reset_logger = logging.getLogger("cybershield.auth.reset")
+
 
 class PasswordResetRequestView(APIView):
     """
-    POST /api/auth/password-reset/
-    Accepts an email, generates a token, and sends a password reset link.
+    POST /api/auth/password-reset/request/
+    Accepts an email, generates a 6-digit salted-HMAC OTP, and emails it over HTTPS.
+    Always returns the same 200 message to prevent user enumeration.
     """
+
     permission_classes = [permissions.AllowAny]
+    throttle_classes = [PasswordResetIPThrottle, PasswordResetEmailThrottle]
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"]
+        email = serializer.validated_data["email"].strip().lower()
 
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
-            return Response({"detail": "If the email is registered, a reset link has been sent."}, status=status.HTTP_200_OK)
+        if email.endswith(_DEMO_EMAIL_SUFFIX):
+            return Response({"detail": _GENERIC_RESET_MESSAGE}, status=status.HTTP_200_OK)
 
-        uid = urlsafe_base64_encode(force_bytes(user.pk))
-        token = default_token_generator.make_token(user)
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if user is None:
+            return Response({"detail": _GENERIC_RESET_MESSAGE}, status=status.HTTP_200_OK)
 
-        reset_url = f"http://localhost:5173/reset-password/{uid}/{token}"
-        
-        send_mail(
-            subject="CyberShield Password Reset Request",
-            message=f"Hello {user.first_name},\n\nYou requested a password reset. Please click the link below to set a new password:\n\n{reset_url}\n\nIf you did not request this, please ignore this email.",
-            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "noreply@cybershield.demo"),
-            recipient_list=[user.email],
-            fail_silently=False,
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        record_id = uuid.uuid4()
+        expires_at = timezone.now() + timedelta(minutes=PasswordResetOTP.EXPIRY_MINUTES)
+        otp_hash = PasswordResetOTP.compute_hash(record_id, user.pk, otp)
+
+        with transaction.atomic():
+            PasswordResetOTP.objects.filter(
+                user=user,
+                is_used=False,
+                is_invalidated=False,
+            ).update(is_invalidated=True)
+            PasswordResetOTP.objects.create(
+                id=record_id,
+                user=user,
+                otp_hash=otp_hash,
+                expires_at=expires_at,
+            )
+
+        greeting = user.first_name or "Operator"
+        body = (
+            f"Hello {greeting},\n\n"
+            f"Your CyberShield password reset code is: {otp}\n\n"
+            f"This code expires in {PasswordResetOTP.EXPIRY_MINUTES} minutes and can be used once.\n"
+            f"If you did not request a password reset, you can safely ignore this message."
         )
+        sent = send_email(user.email, "CyberShield Password Reset Code", body)
+        if not sent:
+            _reset_logger.warning("Password reset OTP email dispatch failed for user_id=%s", user.pk)
 
-        return Response({"detail": "If the email is registered, a reset link has been sent."}, status=status.HTTP_200_OK)
+        return Response({"detail": _GENERIC_RESET_MESSAGE}, status=status.HTTP_200_OK)
 
 
 class PasswordResetConfirmView(APIView):
     """
     POST /api/auth/password-reset/confirm/
-    Accepts uid, token, and new_password to reset the user's password.
+    Verifies {email, otp, new_password} in constant time with 5-attempt lockout,
+    enforces Django password validators, and marks the OTP used atomically.
     """
+
     permission_classes = [permissions.AllowAny]
 
     def post(self, request, *args, **kwargs):
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        
-        uidb64 = serializer.validated_data["uid"]
-        token = serializer.validated_data["token"]
+
+        email = serializer.validated_data["email"].strip().lower()
+        otp = serializer.validated_data["otp"].strip()
         new_password = serializer.validated_data["new_password"]
 
-        try:
-            uid = force_str(urlsafe_base64_decode(uidb64))
-            user = User.objects.get(pk=uid)
-        except (TypeError, ValueError, OverflowError, User.DoesNotExist):
-            user = None
+        if email.endswith(_DEMO_EMAIL_SUFFIX):
+            return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
 
-        if user is not None and default_token_generator.check_token(user, token):
+        user = User.objects.filter(email__iexact=email, is_active=True).first()
+        if user is None:
+            return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
+
+        now = timezone.now()
+        with transaction.atomic():
+            otp_record = (
+                PasswordResetOTP.objects.select_for_update()
+                .filter(user=user, is_used=False, is_invalidated=False)
+                .order_by("-created_at")
+                .first()
+            )
+            if otp_record is None:
+                return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
+
+            if otp_record.expires_at <= now:
+                otp_record.is_invalidated = True
+                otp_record.save(update_fields=["is_invalidated"])
+                return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
+
+            if otp_record.attempts >= PasswordResetOTP.MAX_ATTEMPTS:
+                otp_record.is_invalidated = True
+                otp_record.save(update_fields=["is_invalidated"])
+                return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
+
+            if not otp_record.verify_otp(otp):
+                otp_record.attempts += 1
+                update_fields = ["attempts"]
+                if otp_record.attempts >= PasswordResetOTP.MAX_ATTEMPTS:
+                    otp_record.is_invalidated = True
+                    update_fields.append("is_invalidated")
+                otp_record.save(update_fields=update_fields)
+                return Response({"detail": _INVALID_OTP_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
+
+            try:
+                validate_password(new_password, user=user)
+            except DjangoValidationError as exc:
+                return Response(
+                    {"new_password": list(exc.messages)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             user.set_password(new_password)
-            user.save()
-            return Response({"detail": "Password has been reset successfully."}, status=status.HTTP_200_OK)
-        else:
-            return Response({"detail": "Invalid or expired reset token."}, status=status.HTTP_400_BAD_REQUEST)
+            user.save(update_fields=["password"])
+
+            otp_record.is_used = True
+            otp_record.used_at = now
+            otp_record.save(update_fields=["is_used", "used_at"])
+            PasswordResetOTP.objects.filter(
+                user=user,
+                is_used=False,
+                is_invalidated=False,
+            ).exclude(pk=otp_record.pk).update(is_invalidated=True)
+
+            if "rest_framework_simplejwt.token_blacklist" in settings.INSTALLED_APPS:
+                from rest_framework_simplejwt.token_blacklist.models import (
+                    BlacklistedToken,
+                    OutstandingToken,
+                )
+
+                for outstanding in OutstandingToken.objects.filter(user=user):
+                    BlacklistedToken.objects.get_or_create(token=outstanding)
+
+        return Response(
+            {"detail": "Password has been reset successfully."},
+            status=status.HTTP_200_OK,
+        )

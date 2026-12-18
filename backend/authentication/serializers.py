@@ -221,6 +221,6 @@ class PasswordResetRequestSerializer(serializers.Serializer):
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
-    new_password = serializers.CharField(write_only=True, min_length=8)
-    token = serializers.CharField()
-    uid = serializers.CharField()
+    email = serializers.EmailField()
+    otp = serializers.CharField(write_only=True, trim_whitespace=True)
+    new_password = serializers.CharField(write_only=True)

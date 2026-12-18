@@ -18,8 +18,9 @@ from .views import (
 )
 
 urlpatterns = [
-    # POST  /api/auth/password-reset/
-    path("password-reset/", PasswordResetRequestView.as_view(), name="password_reset_request"),
+    # POST  /api/auth/password-reset/request/  (and /password-reset/ alias)
+    path("password-reset/request/", PasswordResetRequestView.as_view(), name="password_reset_request"),
+    path("password-reset/", PasswordResetRequestView.as_view(), name="password_reset_request_alias"),
 
     # POST  /api/auth/password-reset/confirm/
     path("password-reset/confirm/", PasswordResetConfirmView.as_view(), name="password_reset_confirm"),

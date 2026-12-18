@@ -251,6 +251,8 @@ REST_FRAMEWORK = {
         # and bulk account-generation attacks (10 registrations per IP per hour).
         "registration": "10/hour",
         "agent_poll": config("DRF_AGENT_POLL_THROTTLE_RATE", default="120/minute"),
+        "password_reset_ip": config("DRF_PASSWORD_RESET_IP_RATE", default="3/hour"),
+        "password_reset_email": config("DRF_PASSWORD_RESET_EMAIL_RATE", default="3/hour"),
     }
 }
 
