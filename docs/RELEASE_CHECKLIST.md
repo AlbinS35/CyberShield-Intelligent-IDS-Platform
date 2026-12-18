@@ -14,7 +14,11 @@ Ordered release procedure for merging Phase 2 into `main` without breaking live 
   - `ingestion`: `0003` through `0005`
   - `forensics`: `0002` through `0003`
   - `core`: `0002`
-- [ ] **4. Preview deploy from tip branch (`phase2/release-prep`):**
+  - `authentication`: `0002` (`PasswordResetOTP`)
+  - `token_blacklist`: `0001_initial` through `0013_alter_blacklistedtoken_options_and_more` (`rest_framework_simplejwt.token_blacklist`)
+- [ ] **4. Turn off Supabase Data API and run `lockdown_public_schema`:**
+  In Supabase Dashboard -> Project Settings -> API, disable/turn off the Supabase Data API (PostgREST), and confirm `python manage.py lockdown_public_schema` passes (`backend/build.sh` runs it automatically after `migrate` and `backfill_hash_chain`, enabling RLS on all `public` tables and revoking `anon`/`authenticated` access).
+- [ ] **5. Preview deploy from tip branch (`phase2/db-lockdown`):**
   Deploy a preview backend pointing ONLY at the restored preview database (never production) with safe rollout defaults:
   - `STAGE2_MODE=off`
   - `MERKLE_ANCHOR=none`
@@ -58,7 +62,7 @@ Ordered release procedure for merging Phase 2 into `main` without breaking live 
   - `DEMO_SEED_PASSWORD` (no default; required only for `manage.py seed_demo_firm` or when `RUN_DEMO_SEED=true`)
   - `EMAIL_PROVIDER` (default: `console`; set to `brevo` for HTTPS email delivery in production)
   - `BREVO_API_KEY` (default: empty; required when `EMAIL_PROVIDER=brevo`)
-  - `EMAIL_FROM_ADDRESS` (default: `noreply@cybershield.demo`)
+  - `EMAIL_FROM_ADDRESS` (default: `noreply@cybershield.demo` — **must be a sender verified in Brevo, not the `.demo` default**, when using Brevo)
   - `EMAIL_FROM_NAME` (default: `CyberShield Security`)
   - `DRF_PASSWORD_RESET_IP_RATE` (default: `3/hour`)
   - `DRF_PASSWORD_RESET_EMAIL_RATE` (default: `3/hour`)
